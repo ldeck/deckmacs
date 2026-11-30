@@ -45,8 +45,8 @@ in
   options.services.emacs.decknix = {
     enable = mkOption {
       type = types.bool;
-      default = config.decknix.adoption.components.emacs.enable;
-      defaultText = literalExpression "config.decknix.adoption.components.emacs.enable";
+      default = (((config.decknix or { }).adoption or { }).components or { }).emacs.enable or true;
+      defaultText = literalExpression "config.decknix.adoption.components.emacs.enable or true";
       description = "Enable Emacs integration (server + ec wrapper).";
     };
 

@@ -3708,8 +3708,8 @@ in
         (mapAttrs'
           (name: _: nameValuePair "~/${commandDir}/${name}" {
             source = ./agent-shell/commands/${name};
-            repo = "decknix";
-            repoPath = "modules/home/options/editors/emacs/agent-shell/commands/${name}";
+            repo = "deckmacs";
+            repoPath = "modules/home/agent-shell/commands/${name}";
           })
           commandFiles))
       //
@@ -3718,8 +3718,8 @@ in
         (mapAttrs'
           (name: _: nameValuePair "~/${piPromptDir}/${name}" {
             source = ./agent-shell/commands/${name};
-            repo = "decknix";
-            repoPath = "modules/home/options/editors/emacs/agent-shell/commands/${name}";
+            repo = "deckmacs";
+            repoPath = "modules/home/agent-shell/commands/${name}";
           })
           commandFiles))
       //
@@ -3731,13 +3731,13 @@ in
       {
         "~/${guidelinesFile}" = {
           source = ./agent-shell/guidelines.md;
-          repo = "decknix";
-          repoPath = "modules/home/options/editors/emacs/agent-shell/guidelines.md";
+          repo = "deckmacs";
+          repoPath = "modules/home/agent-shell/guidelines.md";
         };
         "~/.claude/CLAUDE.md" = {
           source = ./agent-shell/guidelines.md;
-          repo = "decknix";
-          repoPath = "modules/home/options/editors/emacs/agent-shell/guidelines.md";
+          repo = "deckmacs";
+          repoPath = "modules/home/agent-shell/guidelines.md";
         };
       };
 

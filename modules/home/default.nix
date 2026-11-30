@@ -4,7 +4,8 @@ with lib;
 
 let
   cfg = config.programs.emacs.decknix;
-  isDarwin = pkgs.stdenv.isDarwin;
+  isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
+  adoptionDefault = (((config.decknix or { }).adoption or { }).components or { }).emacs.enable or true;
 
   # Base Emacs package
   # Use standard emacs (emacs30) on all platforms.
@@ -17,9 +18,9 @@ in
   options.programs.emacs.decknix = {
     enable = mkOption {
       type = types.bool;
-      default = config.decknix.adoption.components.emacs.enable;
-      defaultText = literalExpression "config.decknix.adoption.components.emacs.enable";
-      description = "Enable Emacs with decknix defaults.";
+      default = adoptionDefault;
+      defaultText = literalExpression "config.decknix.adoption.components.emacs.enable or true";
+      description = "Enable Emacs with deckmacs defaults.";
     };
 
     package = mkOption {
