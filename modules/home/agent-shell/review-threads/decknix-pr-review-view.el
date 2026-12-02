@@ -300,7 +300,7 @@ Tags verdict, body, and each inline comment with text properties so `v', `e',
 `a', `k' and `C-c C-c' can edit and submit the review directly from Emacs."
   (concat
    (decknix-pr-review-view--heading
-    "Agent's plan  (v cycle verdict · e edit · a add inline · k drop inline · C-c C-c submit · C-c C-k cancel · V canvas)")
+    "Agent's plan  (v cycle verdict · e edit · a add inline · k drop inline · D diff · f visit file · C-c C-c submit · C-c C-k cancel · V canvas)")
    (if (null plan)
        (format "  (none saved%s)\n" (if path (format " at %s" path) ""))
      (let ((inline (alist-get 'inline_comments plan))
@@ -468,13 +468,66 @@ truncated."
 
 ;; ── the buffer ───────────────────────────────────────────────────────
 
-(defun decknix-pr-review-view-open-thread ()
-  "Open the thread at point on GitHub."
+(defun decknix-pr-review-view-worktree-dir (owner repo number)
+  "Locate the local review worktree or primary checkout for OWNER/REPO#NUMBER."
+  (let* ((roots (append (when (boundp 'decknix-agent-workspace-root)
+                          (list (expand-file-name decknix-agent-workspace-root)))
+                        (list (expand-file-name "~/Code/nurturecloud")
+                              (expand-file-name "~/Code"))))
+         (candidates
+          (cl-mapcan
+           (lambda (root)
+             (list (expand-file-name (format "%s-worktrees/pr-%s" repo number) root)
+                   (expand-file-name (format "%s/%s-worktrees/pr-%s" owner repo number) root)
+                   (expand-file-name repo root)
+                   (expand-file-name (format "%s/%s" owner repo) root)))
+           roots)))
+    (seq-find #'file-directory-p candidates)))
+
+(defun decknix-pr-review-view-file-line-at-point ()
+  "Return `(PATH . LINE)' for the inline comment or review thread at point, or nil."
+  (let ((inline (get-text-property (line-beginning-position) 'decknix-pr-review-inline))
+        (thread (get-text-property (point) 'decknix-pr-review-thread)))
+    (cond
+     (inline
+      (let ((path (alist-get 'path inline))
+            (line (alist-get 'line inline)))
+        (when (and (stringp path) (not (string-empty-p path)))
+          (cons path (if (numberp line) line (string-to-number (format "%s" (or line 1))))))))
+     (thread
+      (let ((path (plist-get thread :path))
+            (line (plist-get thread :line)))
+        (when (and (stringp path) (not (string-empty-p path)))
+          (cons path (if (numberp line) line 1))))))))
+
+(defun decknix-pr-review-view-visit-file-at-point ()
+  "Open the file and line for the inline comment or review thread at point in the review worktree."
   (interactive)
   (pcase-let ((`(,owner ,repo ,number ,_url) decknix-pr-review-view--pr))
-    (if-let* ((thread (get-text-property (point) 'decknix-pr-review-thread)))
-        (browse-url (decknix-pr-review-view-thread-url owner repo number thread))
-      (user-error "No thread here"))))
+    (if-let* ((fl (decknix-pr-review-view-file-line-at-point)))
+        (let* ((wt (decknix-pr-review-view-worktree-dir owner repo number))
+               (full (and wt (expand-file-name (car fl) wt))))
+          (if (and full (file-readable-p full))
+              (let ((buf (find-file-other-window full)))
+                (with-current-buffer buf
+                  (goto-char (point-min))
+                  (forward-line (max 0 (1- (or (cdr fl) 1))))
+                  (recenter)))
+            (user-error "File %s not found locally (open diff with `D' instead)" (car fl))))
+      (decknix-pr-review-view-open-thread))))
+
+(defun decknix-pr-review-view-open-thread ()
+  "Open the thread at point on GitHub, or visit the inline comment's file locally."
+  (interactive)
+  (pcase-let ((`(,owner ,repo ,number ,_url) decknix-pr-review-view--pr))
+    (cond
+     ((get-text-property (line-beginning-position) 'decknix-pr-review-inline)
+      (decknix-pr-review-view-visit-file-at-point))
+     ((get-text-property (point) 'decknix-pr-review-thread)
+      (browse-url (decknix-pr-review-view-thread-url
+                   owner repo number
+                   (get-text-property (point) 'decknix-pr-review-thread))))
+     (t (user-error "No inline comment or thread here")))))
 
 (defun decknix-pr-review-view-browse ()
   "Open the PR on GitHub."
@@ -752,9 +805,138 @@ truncated."
       (quit-window t)
       (message "Cancelled review view for %s/%s#%s" owner repo number))))
 
+(defvar-local decknix-pr-review-diff--view-buffer nil
+  "Associated `*PR Review: repo#N*' buffer for a `*PR Diff: repo#N*' buffer.")
+
+(defun decknix-pr-review-diff-location-at-point ()
+  "Return `(REL-PATH . LINE)' for point inside a unified diff buffer.  Pure on buffer text."
+  (save-excursion
+    (let ((target-bol (line-beginning-position))
+          (file nil)
+          (hunk-start nil)
+          (hunk-line nil))
+      (save-excursion
+        (end-of-line)
+        (when (re-search-backward "^[+][+][+] \\(?:b/\\)?\\(.+\\)$" nil t)
+          (setq file (string-trim (match-string-no-properties 1)))))
+      (save-excursion
+        (end-of-line)
+        (when (re-search-backward "^@@ -[0-9]+\\(?:,[0-9]+\\)? [+]\\([0-9]+\\)\\(?:,[0-9]+\\)? @@" nil t)
+          (setq hunk-line (string-to-number (match-string-no-properties 1)))
+          (forward-line 1)
+          (setq hunk-start (line-beginning-position))))
+      (when (and file hunk-start hunk-line (>= target-bol hunk-start))
+        (goto-char hunk-start)
+        (let ((cur-line hunk-line))
+          (while (and (< (line-beginning-position) target-bol)
+                      (not (eobp)))
+            (let ((ch (char-after (line-beginning-position))))
+              (unless (memq ch '(?- ?\\))
+                (setq cur-line (1+ cur-line))))
+            (forward-line 1))
+          (cons file cur-line))))))
+
+(defun decknix-pr-review-diff-add-comment-at-point (&optional body)
+  "Add an inline review comment at the file and line under point in `*PR Diff*'."
+  (interactive)
+  (let* ((loc (decknix-pr-review-diff-location-at-point))
+         (vbuf decknix-pr-review-diff--view-buffer))
+    (unless loc
+      (user-error "Move point inside a diff hunk first"))
+    (unless (and vbuf (buffer-live-p vbuf))
+      (user-error "Associated *PR Review* buffer is no longer live"))
+    (let ((comment (or body
+                       (read-string (format "Inline comment (%s:%d): " (car loc) (cdr loc))
+                                    "nit: "))))
+      (with-current-buffer vbuf
+        (decknix-pr-review-view-add-inline-comment (car loc) (cdr loc) comment)))))
+
+(defun decknix-pr-review-diff-visit-source ()
+  "Jump from point in `*PR Diff*' to the corresponding file and line in the review worktree."
+  (interactive)
+  (let* ((loc (decknix-pr-review-diff-location-at-point))
+         (vbuf decknix-pr-review-diff--view-buffer))
+    (unless loc
+      (user-error "Move point inside a diff hunk first"))
+    (if (and vbuf (buffer-live-p vbuf))
+        (pcase-let ((`(,owner ,repo ,number ,_url)
+                     (buffer-local-value 'decknix-pr-review-view--pr vbuf)))
+          (let* ((wt (decknix-pr-review-view-worktree-dir owner repo number))
+                 (full (and wt (expand-file-name (car loc) wt))))
+            (if (and full (file-readable-p full))
+                (let ((buf (find-file-other-window full)))
+                  (with-current-buffer buf
+                    (goto-char (point-min))
+                    (forward-line (max 0 (1- (cdr loc))))
+                    (recenter)))
+              (user-error "Local worktree file not found for %s:%d" (car loc) (cdr loc)))))
+      (user-error "Associated *PR Review* buffer is no longer live"))))
+
+(defun decknix-pr-review-diff-cycle-verdict ()
+  "Cycle the PR review verdict from inside `*PR Diff*'."
+  (interactive)
+  (unless (and decknix-pr-review-diff--view-buffer
+               (buffer-live-p decknix-pr-review-diff--view-buffer))
+    (user-error "Associated *PR Review* buffer is no longer live"))
+  (with-current-buffer decknix-pr-review-diff--view-buffer
+    (decknix-pr-review-view-cycle-verdict)))
+
+(defun decknix-pr-review-diff-submit ()
+  "Submit the PR review plan from inside `*PR Diff*'."
+  (interactive)
+  (unless (and decknix-pr-review-diff--view-buffer
+               (buffer-live-p decknix-pr-review-diff--view-buffer))
+    (user-error "Associated *PR Review* buffer is no longer live"))
+  (with-current-buffer decknix-pr-review-diff--view-buffer
+    (decknix-pr-review-view-submit)))
+
+(defvar decknix-pr-review-diff-minor-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "c") #'decknix-pr-review-diff-add-comment-at-point)
+    (define-key map (kbd "a") #'decknix-pr-review-diff-add-comment-at-point)
+    (define-key map (kbd "v") #'decknix-pr-review-diff-cycle-verdict)
+    (define-key map (kbd "RET") #'decknix-pr-review-diff-visit-source)
+    (define-key map (kbd "C-c C-c") #'decknix-pr-review-diff-submit)
+    (define-key map (kbd "q") #'quit-window)
+    map)
+  "Keymap for `decknix-pr-review-diff-minor-mode'.")
+
+(define-minor-mode decknix-pr-review-diff-minor-mode
+  "Minor mode for stepping through a PR diff and adding inline review comments."
+  :lighter " PRDiff"
+  :keymap decknix-pr-review-diff-minor-mode-map)
+
+(defun decknix-pr-review-view-open-diff ()
+  "Fetch and open the PR's unified diff in `*PR Diff: repo#N*' for code stepping and inline commenting."
+  (interactive)
+  (pcase-let* ((`(,owner ,repo ,number ,_url) decknix-pr-review-view--pr)
+               (vbuf (current-buffer))
+               (dbuf (get-buffer-create (format "*PR Diff: %s#%s*" repo number))))
+    (with-current-buffer dbuf
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (format "Loading diff for %s/%s#%s...\n" owner repo number)))
+      (diff-mode)
+      (setq buffer-read-only t
+            decknix-pr-review-diff--view-buffer vbuf)
+      (decknix-pr-review-diff-minor-mode 1))
+    (pop-to-buffer dbuf)
+    (funcall decknix-pr-review-view-gh-function
+             (list "pr" "diff" (format "%s" number)
+                   "-R" (format "%s/%s" owner repo))
+             (lambda (ok text)
+               (when (buffer-live-p dbuf)
+                 (with-current-buffer dbuf
+                   (let ((inhibit-read-only t))
+                     (erase-buffer)
+                     (insert (if ok text (format "Failed to fetch diff:\n%s" text)))
+                     (goto-char (point-min)))))))))
+
 (defvar decknix-pr-review-view-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "RET") #'decknix-pr-review-view-open-thread)
+    (define-key map (kbd "f") #'decknix-pr-review-view-visit-file-at-point)
+    (define-key map (kbd "D") #'decknix-pr-review-view-open-diff)
     (define-key map (kbd "o") #'decknix-pr-review-view-browse)
     (define-key map (kbd "n") #'decknix-pr-review-view-next-thread)
     (define-key map (kbd "p") #'decknix-pr-review-view-prev-thread)

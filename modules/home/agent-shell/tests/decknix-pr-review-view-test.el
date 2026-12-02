@@ -161,5 +161,32 @@
                           (lookup-key decknix-pr-review-view-mode-map (kbd "C-c C-k")))))
           (kill-buffer buf))))))
 
+(ert-deftest decknix-prv--diff-location-and-comment-at-point ()
+  "Stepping through `*PR Diff*' computes the exact target file and line and adds comments to plan.json."
+  (let ((decknix-pr-review-view-gh-function #'ignore)
+        (decknix-pr-review-view-state-root (make-temp-file "prv" t)))
+    (cl-letf (((symbol-function 'pop-to-buffer) #'ignore))
+      (let ((vbuf (decknix-pr-review-view-open "o" "r" 7)))
+        (unwind-protect
+            (with-temp-buffer
+              (insert "diff --git a/src/Bar.kt b/src/Bar.kt\n"
+                      "--- a/src/Bar.kt\n"
+                      "+++ b/src/Bar.kt\n"
+                      "@@ -10,4 +20,5 @@\n"
+                      " context-20\n"
+                      "-removed-old\n"
+                      "+added-21\n"
+                      "+added-22\n")
+              (setq decknix-pr-review-diff--view-buffer vbuf)
+              (goto-char (point-min))
+              (search-forward "+added-22")
+              (should (equal '("src/Bar.kt" . 22)
+                             (decknix-pr-review-diff-location-at-point)))
+              (decknix-pr-review-diff-add-comment-at-point "fix: guard null")
+              (with-current-buffer vbuf
+                (should (string-match-p "src/Bar.kt:22  fix: guard null"
+                                        (buffer-string)))))
+          (kill-buffer vbuf))))))
+
 (provide 'decknix-pr-review-view-test)
 ;;; decknix-pr-review-view-test.el ends here
