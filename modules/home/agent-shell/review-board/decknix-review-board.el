@@ -311,9 +311,11 @@ in the first place."
                              ;; the gate the last prompt answered.
                              :ask (and (fboundp 'decknix-agent-turn-closing-ask)
                                        (ignore-errors (decknix-agent-turn-closing-ask buf)))
-                             :posted (and (fboundp 'decknix-agent-turn-closing-text)
-                                          (decknix-agent-turn-ask-posted-p
-                                           (decknix-agent-turn-closing-text buf)))
+                             :posted (or (and (boundp 'decknix-pr-review-view--submitted)
+                                              (buffer-local-value 'decknix-pr-review-view--submitted buf))
+                                         (and (fboundp 'decknix-agent-turn-closing-text)
+                                              (decknix-agent-turn-ask-posted-p
+                                               (decknix-agent-turn-closing-text buf))))
                              :answered (and (fboundp 'decknix-agent-turn-answered)
                                             (decknix-agent-turn-answered buf))
                              :bot-p (decknix-review-board--prs-bot-p prs)

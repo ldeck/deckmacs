@@ -476,9 +476,23 @@ Pure."
 
 ;; ── Async Diagram Rendering ──────────────────────────────────────────
 
+(defun decknix-plan-review--chromium-executable ()
+  "Locate a local Chromium/Chrome binary for Puppeteer (`mmdc')."
+  (or (getenv "PUPPETEER_EXECUTABLE_PATH")
+      (seq-find #'file-executable-p
+                (list "/Applications/Chromium.app/Contents/MacOS/Chromium"
+                      (expand-file-name "~/Applications/Nix Apps/Chromium.app/Contents/MacOS/Chromium")
+                      (expand-file-name "~/Applications/Home Manager Apps/Chromium.app/Contents/MacOS/Chromium")
+                      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))))
+
 (defun decknix-plan-review--run-process (argv out-svg callback)
   "Run ARGV asynchronously; invoke CALLBACK with `(OK PATH-OR-ERR)'."
-  (let ((buf (generate-new-buffer " *decknix-plan-diagram*")))
+  (let* ((buf (generate-new-buffer " *decknix-plan-diagram*"))
+         (chrome (decknix-plan-review--chromium-executable))
+         (process-environment
+          (if (and chrome (not (getenv "PUPPETEER_EXECUTABLE_PATH")))
+              (cons (concat "PUPPETEER_EXECUTABLE_PATH=" chrome) process-environment)
+            process-environment)))
     (condition-case err
         (make-process
          :name "decknix-plan-diagram"

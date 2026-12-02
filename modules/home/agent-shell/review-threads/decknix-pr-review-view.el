@@ -80,37 +80,145 @@
 
 ;; ── rendering (pure) ─────────────────────────────────────────────────
 
+(defvar-local decknix-pr-review-view--submitted nil
+  "Non-nil on an agent-shell review buffer whose review was submitted via `C-c C-c' in `*PR Review*'.")
+
 (defun decknix-pr-review-view--heading (text)
-  "Return TEXT as a section heading line."
-  (concat (propertize text 'face 'bold) "\n"))
+  "Return TEXT as a styled section heading line."
+  (concat (propertize (concat "━━ " text) 'face '(:inherit font-lock-keyword-face :weight bold))
+          "\n"))
 
 (defun decknix-pr-review-view--indent (text prefix)
   "Return TEXT with every line prefixed by PREFIX."
   (mapconcat (lambda (l) (concat prefix l)) (split-string (or text "") "\n") "\n"))
 
+(defun decknix-pr-review-view--pill (text face)
+  "Return a bracketed badge `[TEXT]' in FACE."
+  (propertize (format "[%s]" text) 'face face))
+
+(defun decknix-pr-review-view--verdict-face (verdict)
+  "Return the face for review VERDICT / decision."
+  (pcase verdict
+    ((or "APPROVE" "APPROVED") '(:inherit success :weight bold))
+    ((or "REQUEST_CHANGES" "CHANGES_REQUESTED") '(:inherit error :weight bold))
+    ((or "COMMENT" "COMMENTED") '(:inherit font-lock-function-name-face :weight bold))
+    (_ '(:inherit warning :weight bold))))
+
 (defun decknix-pr-review-view-render-summary (pr)
   "Return the title block for PR (`gh pr view' JSON as an alist).  Pure."
-  (concat
-   (propertize (or (alist-get 'title pr) "") 'face 'bold) "\n"
-   (format "%s  by %s  %s -> %s  +%s/-%s in %s files%s\n"
-           (or (alist-get 'state pr) "?")
-           (or (alist-get 'login (alist-get 'author pr)) "?")
-           (or (alist-get 'headRefName pr) "?")
-           (or (alist-get 'baseRefName pr) "?")
-           (or (alist-get 'additions pr) 0)
-           (or (alist-get 'deletions pr) 0)
-           (or (alist-get 'changedFiles pr) 0)
-           (if (eq (alist-get 'isDraft pr) t) "  (draft)" ""))
-   (format "decision %s   updated %s\n"
-           (or (alist-get 'reviewDecision pr) "-")
-           (or (alist-get 'updatedAt pr) "?"))))
+  (let* ((state (or (alist-get 'state pr) "OPEN"))
+         (draft (eq (alist-get 'isDraft pr) t))
+         (decision (or (alist-get 'reviewDecision pr) "-"))
+         (state-face (cond (draft 'shadow)
+                           ((equal state "OPEN") 'success)
+                           ((equal state "MERGED") 'font-lock-keyword-face)
+                           (t 'error))))
+    (concat
+     (propertize (or (alist-get 'title pr) "") 'face '(:weight bold :height 1.1)) "\n"
+     "  "
+     (decknix-pr-review-view--pill (if draft "DRAFT" state) state-face) " "
+     (decknix-pr-review-view--pill (format "decision %s" decision)
+                                   (decknix-pr-review-view--verdict-face decision))
+     (format "  by %s   %s -> %s   +%s/-%s in %s files%s   updated %s\n"
+             (propertize (or (alist-get 'login (alist-get 'author pr)) "?") 'face 'bold)
+             (propertize (or (alist-get 'headRefName pr) "?") 'face 'font-lock-variable-name-face)
+             (propertize (or (alist-get 'baseRefName pr) "?") 'face 'font-lock-variable-name-face)
+             (or (alist-get 'additions pr) 0)
+             (or (alist-get 'deletions pr) 0)
+             (or (alist-get 'changedFiles pr) 0)
+             (if draft "  (draft)" "")
+             (or (alist-get 'updatedAt pr) "?")))))
+
+(defun decknix-pr-review-view--chromium-executable ()
+  "Locate a local Chromium/Chrome binary for Puppeteer (`mmdc')."
+  (or (getenv "PUPPETEER_EXECUTABLE_PATH")
+      (seq-find #'file-executable-p
+                (list "/Applications/Chromium.app/Contents/MacOS/Chromium"
+                      (expand-file-name "~/Applications/Nix Apps/Chromium.app/Contents/MacOS/Chromium")
+                      (expand-file-name "~/Applications/Home Manager Apps/Chromium.app/Contents/MacOS/Chromium")
+                      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))))
+
+(defun decknix-pr-review-view--mermaid-svg (source)
+  "Render Mermaid SOURCE string to an SVG file path (cached by SHA-256), or nil."
+  (when (and (stringp source) (not (string-empty-p (string-trim source)))
+             (executable-find "mmdc"))
+    (let* ((hash (substring (secure-hash 'sha256 source) 0 16))
+           (dir (expand-file-name "~/.cache/decknix/pr-diagrams"))
+           (in-file (expand-file-name (concat hash ".mmd") dir))
+           (out-svg (expand-file-name (concat hash ".svg") dir)))
+      (unless (file-readable-p out-svg)
+        (ignore-errors
+          (make-directory dir t)
+          (with-temp-file in-file (insert source "\n"))
+          (let* ((chrome (decknix-pr-review-view--chromium-executable))
+                 (process-environment
+                  (if (and chrome (not (getenv "PUPPETEER_EXECUTABLE_PATH")))
+                      (cons (concat "PUPPETEER_EXECUTABLE_PATH=" chrome) process-environment)
+                    process-environment)))
+            (call-process "mmdc" nil nil nil "-i" in-file "-o" out-svg))))
+      (and (file-readable-p out-svg) out-svg))))
+
+(defun decknix-pr-review-view--style-markdown-line (line)
+  "Apply lightweight faces to a single Markdown LINE.  Pure."
+  (cond
+   ((string-match "^\\(##+\\)[ \t]+\\(.+\\)$" line)
+    (concat "  " (propertize (match-string 2 line)
+                             'face '(:inherit font-lock-function-name-face :weight bold))))
+   ((string-match "^[ \t]*[-*][ \t]+\\(.+\\)$" line)
+    (concat "    • " (match-string 1 line)))
+   ((string-match "^[ \t]*\\([0-9]+\\.\\)[ \t]+\\(.+\\)$" line)
+    (concat "    " (propertize (match-string 1 line) 'face 'bold) " " (match-string 2 line)))
+   (t (concat "  " line))))
 
 (defun decknix-pr-review-view-render-description (pr)
-  "Return PR's description section.  Pure."
+  "Return PR's description section with styled Markdown, folded <details>, and Mermaid diagrams."
   (let ((body (string-trim (or (alist-get 'body pr) ""))))
-    (concat (decknix-pr-review-view--heading "Description")
-            (if (string-empty-p body) "  (none)" (decknix-pr-review-view--indent body "  "))
-            "\n")))
+    (concat
+     (decknix-pr-review-view--heading "Description")
+     (if (string-empty-p body)
+         "  (none)\n"
+       (let ((lines (split-string body "\n"))
+             (in-details nil)
+             (in-fence nil)
+             (fence-lang nil)
+             (fence-lines nil)
+             (out nil))
+         (dolist (line lines)
+           (cond
+            (in-details
+             (when (string-match-p "</details>" line)
+               (setq in-details nil)))
+            ((string-match-p "<details\\b" line)
+             (setq in-details t)
+             (push (propertize "  ▸ (collapsed <details> section)" 'face 'font-lock-comment-face) out))
+            (in-fence
+             (if (string-match-p "^[ \t]*```[ \t]*$" line)
+                 (let ((code (string-join (nreverse fence-lines) "\n")))
+                   (if (and (equal (downcase (or fence-lang "")) "mermaid")
+                            (display-graphic-p)
+                            (fboundp 'image-type-available-p)
+                            (image-type-available-p 'svg))
+                       (let ((svg (decknix-pr-review-view--mermaid-svg code)))
+                         (if svg
+                             (push (concat "  "
+                                           (propertize "[mermaid diagram]"
+                                                       'display (create-image svg 'svg nil :max-width 680)))
+                                   out)
+                           (push (propertize (decknix-pr-review-view--indent code "    │ ")
+                                             'face 'font-lock-doc-face)
+                                 out)))
+                     (push (propertize (decknix-pr-review-view--indent code "    │ ")
+                                       'face 'font-lock-doc-face)
+                           out))
+                   (setq in-fence nil fence-lang nil fence-lines nil))
+               (push line fence-lines)))
+            ((string-match "^[ \t]*```[ \t]*\\([a-zA-Z0-9_-]*\\)[ \t]*$" line)
+             (setq in-fence t
+                   fence-lang (match-string 1 line)
+                   fence-lines nil))
+            (t
+             (push (decknix-pr-review-view--style-markdown-line line) out))))
+         (concat (string-join (nreverse out) "\n") "\n"))))))
 
 (defun decknix-pr-review-view--check-result (check)
   "Return CHECK's outcome word: its conclusion, else its state or status."
@@ -119,26 +227,52 @@
     (if (or (null r) (equal r "")) "PENDING" r)))
 
 (defun decknix-pr-review-view-render-ci (pr)
-  "Return PR's CI section, failures first.  Pure."
+  "Return PR's CI section, compacting passing checks unless failures exist.  Pure."
   (let* ((checks (alist-get 'statusCheckRollup pr))
          (bad '("FAILURE" "ERROR" "TIMED_OUT" "CANCELLED" "ACTION_REQUIRED"))
+         (ok '("SUCCESS" "NEUTRAL" "SKIPPED"))
+         (bad-Or-pending
+          (seq-remove (lambda (c) (member (decknix-pr-review-view--check-result c) ok))
+                      checks))
+         (pass-count (seq-count (lambda (c) (equal (decknix-pr-review-view--check-result c) "SUCCESS"))
+                                checks))
+         (skip-count (seq-count (lambda (c) (member (decknix-pr-review-view--check-result c) '("SKIPPED" "NEUTRAL")))
+                                checks))
          (sorted (sort (copy-sequence checks)
                        (lambda (a b)
                          (and (member (decknix-pr-review-view--check-result a) bad)
                               (not (member (decknix-pr-review-view--check-result b) bad)))))))
-    (concat (decknix-pr-review-view--heading "CI")
-            (if (null checks)
-                "  (no checks)\n"
-              (mapconcat (lambda (c)
-                           (let ((result (decknix-pr-review-view--check-result c)))
-                             (format "  %-9s %s\n"
-                                     (propertize result 'face
-                                                 (cond ((member result bad) 'error)
-                                                       ((member result '("SUCCESS" "NEUTRAL" "SKIPPED"))
-                                                        'success)
-                                                       (t 'font-lock-comment-face)))
-                                     (or (alist-get 'name c) (alist-get 'context c) "?"))))
-                         sorted "")))))
+    (concat
+     (decknix-pr-review-view--heading "CI")
+     (cond
+      ((null checks) "  (no checks)\n")
+      ((null bad-Or-pending)
+       (concat
+        (format "  %s  %d passed%s\n"
+                (propertize "✓ All checks passing" 'face 'success)
+                pass-count
+                (if (> skip-count 0) (format " · %d skipped" skip-count) ""))
+        (mapconcat (lambda (c)
+                     (let ((result (decknix-pr-review-view--check-result c)))
+                       (format "  %-9s %s\n"
+                               (propertize result 'face 'font-lock-comment-face)
+                               (propertize (or (alist-get 'name c) (alist-get 'context c) "?")
+                                           'face 'font-lock-comment-face))))
+                   (seq-take sorted 5) "")
+        (if (> (length sorted) 5)
+            (propertize (format "  … +%d more passing checks\n" (- (length sorted) 5))
+                        'face 'font-lock-comment-face)
+          "")))
+      (t
+       (mapconcat (lambda (c)
+                    (let ((result (decknix-pr-review-view--check-result c)))
+                      (format "  %-9s %s\n"
+                              (propertize result 'face
+                                          (cond ((member result bad) 'error)
+                                                ((member result ok) 'success)
+                                                (t 'warning)))
+                              (or (alist-get 'name c) (alist-get 'context c) "?"))))
+                  sorted ""))))))
 
 (defun decknix-pr-review-view-render-reviews (pr)
   "Return PR's reviews section, oldest first.  Pure."
@@ -299,36 +433,38 @@ with the thread plist, which RET reads."
 Tags verdict, body, and each inline comment with text properties so `v', `e',
 `a', `k' and `C-c C-c' can edit and submit the review directly from Emacs."
   (concat
-   (decknix-pr-review-view--heading
-    "Agent's plan  (v cycle verdict · e edit · a add inline · k drop inline · D diff · f visit file · C-c C-c submit · C-c C-k cancel · V canvas)")
+   (decknix-pr-review-view--heading "Agent's plan")
    (if (null plan)
        (format "  (none saved%s)\n" (if path (format " at %s" path) ""))
-     (let ((inline (alist-get 'inline_comments plan))
-           (reactions (alist-get 'bot_reactions plan))
-           (idx 0))
+     (let* ((verdict (or (alist-get 'verdict plan) "APPROVE"))
+            (inline (alist-get 'inline_comments plan))
+            (reactions (alist-get 'bot_reactions plan))
+            (idx 0))
        (concat
-        (propertize (format "  verdict  %s\n" (or (alist-get 'verdict plan) "?"))
+        (propertize (format "  verdict  %s\n\n"
+                            (propertize verdict 'face (decknix-pr-review-view--verdict-face verdict)))
                     'decknix-pr-review-plan-field 'verdict)
-        (format "  file     %s\n\n" path)
         (propertize (concat (decknix-pr-review-view--indent
                              (string-trim (or (alist-get 'body plan) "")) "  ")
                             "\n")
                     'decknix-pr-review-plan-field 'body)
         (if (null inline) ""
-          (concat "\n  inline comments\n"
+          (concat "\n  " (propertize (format "inline comments (%d)" (length inline)) 'face 'bold) "\n"
                   (mapconcat
                    (lambda (c)
                      (prog1
-                         (propertize
-                          (format "    %s:%s  %s\n"
-                                  (or (alist-get 'path c) "?") (or (alist-get 'line c) "?")
-                                  (string-trim (or (alist-get 'body c) "")))
-                          'decknix-pr-review-inline-idx idx
-                          'decknix-pr-review-inline c)
+                         (let ((loc (format "%s:%s" (or (alist-get 'path c) "?")
+                                            (or (alist-get 'line c) "?"))))
+                           (propertize
+                            (format "    %s  %s\n"
+                                    (propertize loc 'face 'font-lock-function-name-face)
+                                    (string-trim (or (alist-get 'body c) "")))
+                            'decknix-pr-review-inline-idx idx
+                            'decknix-pr-review-inline c))
                        (setq idx (1+ idx))))
                    inline "")))
         (if (null reactions) ""
-          (concat "\n  bot reactions\n"
+          (concat "\n  " (propertize "bot reactions" 'face 'bold) "\n"
                   (mapconcat (lambda (r)
                                (format "    %s on %s\n" (or (alist-get 'reaction r) "?")
                                        (or (alist-get 'comment_id r) "?")))
@@ -650,6 +786,47 @@ truncated."
   (expand-file-name "~/Code/examplecloud/.nc-tools/bin/pr-review-execute")
   "Path to `pr-review-execute' used by `C-c C-c' (`decknix-pr-review-view-submit').")
 
+(defun decknix-pr-review-view--mark-submitted (owner repo number verdict)
+  "Update in-memory review feed, review session state, Review Board, and Sidebar after submitting VERDICT on OWNER/REPO#NUMBER."
+  (let ((gh-state (pcase verdict
+                    ("APPROVE" "APPROVED")
+                    ("REQUEST_CHANGES" "CHANGES_REQUESTED")
+                    (_ "COMMENTED")))
+        (full-repo (format "%s/%s" owner repo))
+        (num (if (numberp number) number (string-to-number (format "%s" number)))))
+    ;; 1. Update in-memory `decknix--hub-reviews' so the Review Board moves the
+    ;;    row to `Posted' immediately without waiting for the next hub poll.
+    (when (and (boundp 'decknix--hub-reviews) (listp decknix--hub-reviews))
+      (let ((items (alist-get 'items decknix--hub-reviews)))
+        (dolist (item items)
+          (when (and (equal (alist-get 'number item) num)
+                     (string-equal-ignore-case (or (alist-get 'repo item) "") full-repo))
+            (setf (alist-get 'my_review item) gh-state)
+            (when (equal gh-state "APPROVED")
+              (setf (alist-get 'review_decision item) "APPROVED"))
+            (setf (alist-get 'pushed_since_my_review item) nil)
+            (setf (alist-get 're_requested item) nil)
+            (setf (alist-get 'needs_reply item) nil)
+            (setf (alist-get 'i_replied_last item) t)))))
+    ;; 2. Mark `:submitted' and clear `:attention' / `asking' on any live review session buffer for this PR.
+    (let ((needle (format "#%s/%s" num repo)))
+      (dolist (b (buffer-list))
+        (when (and (buffer-live-p b)
+                   (or (string-match-p (regexp-quote needle) (buffer-name b))
+                       (string-match-p (regexp-quote (format "%s#%s" repo num)) (buffer-name b))))
+          (with-current-buffer b
+            (setq-local decknix-pr-review-view--submitted t)
+            (when (boundp 'decknix-agent-turn--signals)
+              (setq decknix-agent-turn--signals
+                    '(:posted t :done t :attention nil :ask nil)))
+            (when (fboundp 'decknix-attention-clear)
+              (ignore-errors (decknix-attention-clear b)))))))
+    ;; 3. Refresh Review Board and Sidebar immediately.
+    (when (fboundp 'decknix-review-board-refresh)
+      (ignore-errors (decknix-review-board-refresh)))
+    (when (fboundp 'decknix--hub-paint-sidebar)
+      (ignore-errors (decknix--hub-paint-sidebar t)))))
+
 (defun decknix-pr-review-view-submit ()
   "Confirm and submit the current review plan (verdict + inline comments + bot reactions)."
   (interactive)
@@ -688,6 +865,7 @@ truncated."
                              (kill-buffer out)
                              (if (eql code 0)
                                  (progn
+                                   (decknix-pr-review-view--mark-submitted owner repo number verdict)
                                    (message "Submitted %s on %s/%s#%s" verdict owner repo number)
                                    (when (buffer-live-p buf)
                                      (with-current-buffer buf (decknix-pr-review-view-refresh))))
@@ -704,6 +882,7 @@ truncated."
                    (lambda (ok text)
                      (if ok
                          (progn
+                           (decknix-pr-review-view--mark-submitted owner repo number verdict)
                            (message "Submitted %s on %s/%s#%s" verdict owner repo number)
                            (when (buffer-live-p buf)
                              (with-current-buffer buf (decknix-pr-review-view-refresh))))
@@ -719,33 +898,95 @@ truncated."
      "<" "&lt;"
      (replace-regexp-in-string "&" "&amp;" (or s ""))))))
 
+(defun decknix-pr-review-view--markdown-to-html (md)
+  "Convert Markdown MD (including fenced `mermaid' blocks) to HTML."
+  (let ((lines (split-string (or md "") "\n"))
+        (esc #'decknix-pr-review-view--html-escape)
+        (in-fence nil)
+        (fence-lang nil)
+        (fence-lines nil)
+        (out nil))
+    (dolist (line lines)
+      (if in-fence
+          (if (string-match-p "^[ \t]*```[ \t]*$" line)
+              (let ((code (string-join (nreverse fence-lines) "\n")))
+                (if (equal (downcase (or fence-lang "")) "mermaid")
+                    (let ((svg-file (decknix-pr-review-view--mermaid-svg code)))
+                      (if (and svg-file (file-readable-p svg-file))
+                          (push (concat "<div class='diagram'>"
+                                        (with-temp-buffer
+                                          (insert-file-contents svg-file)
+                                          (buffer-string))
+                                        "</div>")
+                                out)
+                        (push (concat "<pre class='mermaid'>" (funcall esc code) "</pre>") out)))
+                  (push (concat "<pre><code>" (funcall esc code) "</code></pre>") out))
+                (setq in-fence nil fence-lang nil fence-lines nil))
+            (push line fence-lines))
+        (cond
+         ((string-match "^[ \t]*```[ \t]*\\([a-zA-Z0-9_-]*\\)[ \t]*$" line)
+          (setq in-fence t
+                fence-lang (match-string 1 line)
+                fence-lines nil))
+         ((string-match "^###+[ \t]+\\(.+\\)$" line)
+          (push (concat "<h4>" (funcall esc (match-string 1 line)) "</h4>") out))
+         ((string-match "^##[ \t]+\\(.+\\)$" line)
+          (push (concat "<h3>" (funcall esc (match-string 1 line)) "</h3>") out))
+         ((string-match "^#[ \t]+\\(.+\\)$" line)
+          (push (concat "<h2>" (funcall esc (match-string 1 line)) "</h2>") out))
+         ((string-match "^[ \t]*[-*][ \t]+\\(.+\\)$" line)
+          (push (concat "<div class='li'>• " (funcall esc (match-string 1 line)) "</div>") out))
+         ((string-match "^[ \t]*\\([0-9]+\\.\\)[ \t]+\\(.+\\)$" line)
+          (push (concat "<div class='li'><strong>"
+                        (funcall esc (match-string 1 line))
+                        "</strong> "
+                        (funcall esc (match-string 2 line))
+                        "</div>")
+                out))
+         ((string-match-p "^[ \t]*</?details\\|^[ \t]*</?summary" line)
+          (push line out))
+         ((string-empty-p (string-trim line))
+          (push "<div class='spacer'></div>" out))
+         (t
+          (push (concat "<p>" (funcall esc line) "</p>") out)))))
+    (string-join (nreverse out) "\n")))
+
 (defun decknix-pr-review-view-canvas-html (pr plan threads)
-  "Generate a self-contained HTML workbench (Guided / Before-After / Threads / Plan) for PR.  Pure."
+  "Generate a self-contained HTML workbench (Guided / Before-After / Threads / Plan / Mermaid) for PR."
   (let* ((esc #'decknix-pr-review-view--html-escape)
          (title (funcall esc (or (alist-get 'title pr) "PR Review")))
-         (body (funcall esc (or (alist-get 'body pr) "")))
+         (raw-body (or (alist-get 'body pr) ""))
+         (body-html (decknix-pr-review-view--markdown-to-html raw-body))
          (verdict (funcall esc (or (alist-get 'verdict plan) "PENDING")))
          (rbody (funcall esc (or (alist-get 'body plan) "")))
          (wt (alist-get 'walkthrough plan))
          (bw (funcall esc (or (alist-get 'before_what wt) "Existing behaviour before this PR.")))
-         (aw (funcall esc (or (alist-get 'after_what wt) (or (alist-get 'body pr) "Updated behaviour in this PR."))))
+         (aw (funcall esc (or (alist-get 'after_what wt) (or (alist-get 'title pr) "Updated behaviour in this PR."))))
          (by (funcall esc (or (alist-get 'before_why wt) "Why the previous state needed changing.")))
          (ay (funcall esc (or (alist-get 'after_why wt) "How the new state resolves it safely.")))
          (inline (alist-get 'inline_comments plan)))
     (concat
      "<!doctype html><html><head><meta charset='utf-8'><title>" title "</title>"
      "<style>"
-     "body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;margin:0;background:#f8fafc;color:#1e293b;}"
-     "header{background:#fff;border-bottom:1px solid #e2e8f0;padding:14px 24px;display:flex;justify-content:space-between;align-items:center;}"
+     "body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;margin:0;background:#f8fafc;color:#1e293b;line-height:1.5;}"
+     "header{background:#fff;border-bottom:1px solid #e2e8f0;padding:14px 24px;display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;z-index:10;}"
      ".badge{background:#dbeafe;color:#1d4ed8;padding:4px 10px;border-radius:999px;font-weight:600;font-size:13px;}"
      "main{max-width:1200px;margin:24px auto;padding:0 24px;display:grid;grid-template-columns:1fr 1fr;gap:18px;}"
      ".full{grid-column:1 / -1;}"
-     ".card{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:18px;}"
+     ".card{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:18px;box-shadow:0 1px 2px rgba(0,0,0,.03);}"
      ".before{background:#fef2f2;border-color:#fecaca;}.after{background:#f0fdf4;border-color:#bbf7d0;}"
-     "h2{margin:0 0 10px;font-size:14px;text-transform:uppercase;letter-spacing:.05em;color:#64748b;}"
+     "h2{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:#64748b;}"
+     "h3{margin:14px 0 6px;font-size:15px;color:#0f172a;}"
+     "h4{margin:10px 0 4px;font-size:14px;color:#334155;}"
+     "p{margin:4px 0;font-size:14px;}"
+     ".li{margin:3px 0 3px 12px;font-size:14px;}"
+     ".spacer{height:6px;}"
+     ".diagram{margin:14px 0;padding:12px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;overflow-x:auto;text-align:center;}"
      "pre{white-space:pre-wrap;font-family:ui-monospace,SFMono-Regular,monospace;font-size:13px;margin:0;}"
      ".comment{border-left:3px solid #3b82f6;padding:8px 12px;margin:8px 0;background:#f1f5f9;border-radius:4px;}"
-     "</style></head><body>"
+     "</style>"
+     "<script type='module'>import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';mermaid.initialize({startOnLoad:true});</script>"
+     "</head><body>"
      "<header><div><strong>" title "</strong></div><div class='badge'>Verdict: " verdict "</div></header>"
      "<main>"
      "<div class='card before'><h2>Before (What)</h2><pre>" bw "</pre></div>"
@@ -761,7 +1002,7 @@ truncated."
                           (funcall esc (or (alist-get 'body c) ""))))
                 inline "")
      "</div>"
-     "<div class='card full'><h2>PR Description</h2><pre>" body "</pre></div>"
+     "<div class='card full'><h2>PR Description</h2>" body-html "</div>"
      "<div class='card full'><h2>Review Threads (" (number-to-string (length threads)) ")</h2>"
      (mapconcat (lambda (th)
                   (format "<div class='comment'><strong>%s:L%s (%s)</strong><br>%s</div>"
@@ -892,6 +1133,12 @@ truncated."
 
 (defvar decknix-pr-review-diff-minor-mode-map
   (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "n") #'diff-hunk-next)
+    (define-key map (kbd "p") #'diff-hunk-prev)
+    (define-key map (kbd "N") #'diff-file-next)
+    (define-key map (kbd "P") #'diff-file-prev)
+    (define-key map (kbd "TAB") #'diff-hunk-next)
+    (define-key map (kbd "<backtab>") #'diff-hunk-prev)
     (define-key map (kbd "c") #'decknix-pr-review-diff-add-comment-at-point)
     (define-key map (kbd "a") #'decknix-pr-review-diff-add-comment-at-point)
     (define-key map (kbd "v") #'decknix-pr-review-diff-cycle-verdict)
@@ -918,7 +1165,9 @@ truncated."
         (insert (format "Loading diff for %s/%s#%s...\n" owner repo number)))
       (diff-mode)
       (setq buffer-read-only t
-            decknix-pr-review-diff--view-buffer vbuf)
+            decknix-pr-review-diff--view-buffer vbuf
+            header-line-format
+            " PR Diff   n/p hunk · N/P file · c/a comment at point · RET open file · v verdict · C-c C-c submit · q quit")
       (decknix-pr-review-diff-minor-mode 1))
     (pop-to-buffer dbuf)
     (funcall decknix-pr-review-view-gh-function
@@ -956,7 +1205,9 @@ truncated."
 (define-derived-mode decknix-pr-review-view-mode special-mode "PRReview"
   "Read-only view of a PR's review: description, CI, reviews, threads, plan.
 \\{decknix-pr-review-view-mode-map}"
-  (setq truncate-lines nil)
+  (setq truncate-lines nil
+        header-line-format
+        " PR Review   v verdict · e edit · a add · k drop · D diff · f file · V canvas · C-c C-c submit · q quit")
   (buffer-disable-undo))
 
 ;;;###autoload
