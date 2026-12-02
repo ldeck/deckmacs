@@ -2064,18 +2064,38 @@ repeated from the title, and the old sidebar showed titles."
         (plist-get pr :branch)
         (format "#%s" (plist-get pr :number)))))
 
+(defun decknix--layout-compact-pr-needs-reply-p (raw)
+  "Return non-nil when open WIP PR RAW has an unaddressed comment or thread.
+On an attributed feed (`human_unresolved' / `bot_unresolved' present), uses
+unresolved thread counts and `human_said_something' rather than raw
+`needs_reply', because `needs_reply' is also true on bodiless `APPROVED'
+reviews and settled bot summaries."
+  (let* ((unres (decknix--hub-pr-unresolved raw))
+         (attributed (and (integerp (alist-get 'human_unresolved raw))
+                          (integerp (alist-get 'bot_unresolved raw))))
+         (human-said (eq (alist-get 'human_said_something raw) t))
+         (needs-reply (eq (alist-get 'needs_reply raw) t))
+         (bot-only (or (eq (alist-get 'bot_pending raw) t)
+                       (eq (alist-get 'bot_replies_to_me raw) t))))
+    (or (> unres 0)
+        (if attributed
+            human-said
+          (and needs-reply (not bot-only))))))
+
 (defun decknix--layout-compact-pr-glyph (raw merged)
-  "Return a 2-column status glyph for RAW PR (MERGED non-nil when merged)."
+  "Return a 2-column status glyph for RAW PR (MERGED non-nil when merged).
+Approval (`✓') outranks `needs_reply' (`↩') because an approval review itself
+sets `needs_reply' to t on GitHub."
   (let* ((pri (decknix--hub-primary-status-icon raw 'wip))
          (mod (cond ((not (string-empty-p (decknix--hub-conflict-icon raw)))
                      (decknix--hub-conflict-icon raw))
                     ((not (string-empty-p (decknix--hub-changes-icon raw)))
                      (decknix--hub-changes-icon raw))
-                    ((and (not merged)
-                          (not (string-empty-p (decknix--hub-reply-icon raw))))
-                     (decknix--hub-reply-icon raw))
                     ((not (string-empty-p (decknix--hub-approved-icon raw)))
                      (decknix--hub-approved-icon raw))
+                    ((and (not merged)
+                          (decknix--layout-compact-pr-needs-reply-p raw))
+                     (decknix--hub-icon "↩" 'warning))
                     (t " "))))
     (concat pri mod)))
 

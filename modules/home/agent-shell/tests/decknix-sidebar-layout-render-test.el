@@ -1339,5 +1339,40 @@ hides one silently; Reviews and WIP list only the board's sessions."
     (should (string-match-p "fub-integration #413" row))
     (should (string-suffix-p "ask" row))))
 
+(ert-deftest decknix-layout-render--compact-pr-glyph-shows-approved-over-needs-reply ()
+  "An approved PR carries `needs_reply . t' because the approval review was last;
+`decknix--layout-compact-pr-glyph' must still show `✓', not `↩'."
+  (let* ((approved-raw '((state . "OPEN")
+                         (ci . ((status . "pass")))
+                         (review_decision . "APPROVED")
+                         (approvers . ("abatten187" "liaodaniel"))
+                         (needs_reply . t)
+                         (unresolved_total . 0)
+                         (human_unresolved . 0)
+                         (bot_unresolved . 0)
+                         (human_said_something . nil)))
+         (settled-bot-raw '((state . "OPEN")
+                            (ci . ((status . "pass")))
+                            (review_decision . "REVIEW_REQUIRED")
+                            (needs_reply . t)
+                            (unresolved_total . 0)
+                            (human_unresolved . 0)
+                            (bot_unresolved . 0)
+                            (human_said_something . nil)))
+         (unres-raw '((state . "OPEN")
+                      (ci . ((status . "pass")))
+                      (review_decision . "REVIEW_REQUIRED")
+                      (needs_reply . t)
+                      (unresolved_total . 1)
+                      (human_unresolved . 1)
+                      (bot_unresolved . 0)
+                      (human_said_something . nil))))
+    (should (equal "●✓" (substring-no-properties
+                         (decknix--layout-compact-pr-glyph approved-raw nil))))
+    (should (equal "● " (substring-no-properties
+                         (decknix--layout-compact-pr-glyph settled-bot-raw nil))))
+    (should (equal "●↩" (substring-no-properties
+                         (decknix--layout-compact-pr-glyph unres-raw nil))))))
+
 (provide 'decknix-sidebar-layout-render-test)
 ;;; decknix-sidebar-layout-render-test.el ends here

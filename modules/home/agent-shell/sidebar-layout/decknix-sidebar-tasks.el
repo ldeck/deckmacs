@@ -114,20 +114,27 @@ add their titles and branches."
                      tbl)))))
     (when (and tree (fboundp 'decknix--layout-tree-prs))
       (dolist (p (decknix--layout-tree-prs tree))
-        (let* ((keys (decknix--tasks-keys-in
-                      (list (alist-get 'title (plist-get p :pr))
+        (let* ((raw (plist-get p :pr))
+               (keys (decknix--tasks-keys-in
+                      (list (alist-get 'title raw)
                             (plist-get p :branch))))
                (ship (plist-get p :ship))
                (stage (and ship (fboundp 'decknix-ship-label)
                            (ignore-errors
                              (string-trim
                               (substring-no-properties (decknix-ship-label ship))))))
+               (approved (and (not ship) raw
+                              (fboundp 'decknix--hub-pr-approved-p)
+                              (decknix--hub-pr-approved-p raw)
+                              (not (eq (alist-get 'review_stale raw) t))))
                (num (plist-get p :number))
                (badge (cond ((and stage (not (string-empty-p stage))) stage)
+                            ((and num approved) (format "✓#%s" num))
                             (num (format "#%s" num))
                             (t nil)))
                (bface (cond ((and stage (string-match-p "✓" stage)) 'success)
                             ((and stage (string-match-p "⇢" stage)) '(:foreground "#7dcfff"))
+                            (approved 'success)
                             (t 'font-lock-comment-face))))
           (when badge
             (dolist (k keys)
