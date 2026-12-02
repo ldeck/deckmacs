@@ -2398,6 +2398,25 @@ let
     ];
   };
 
+  # Slice 9(b) & 9(d): public `deckmacs-*' symbol/face compatibility aliases
+  # (`deckmacs-compat.el') and state/config directory resolution + idempotent
+  # migration (`deckmacs-state.el').
+  deckmacs-compat-el = mkEmacsTestedPackage {
+    pname = "deckmacs-compat";
+    src = ./agent-shell/compat;
+    packageRequires = [ ];
+    testFiles = [ ];
+  };
+
+  deckmacs-state-el = mkEmacsTestedPackage {
+    pname = "deckmacs-state";
+    src = ./agent-shell/state-migrate;
+    packageRequires = [ deckmacs-compat-el ];
+    testFiles = [
+      "deckmacs-state-test.el"
+    ];
+  };
+
   # Remembers which PR a branch had, so a merged worktree stops rendering
   # as `wip' with its number thrown away.  `wip' is meant to mean "not yet
   # promoted to a PR"; it also meant "PR merged", because a placeholder row
@@ -3738,8 +3757,8 @@ in
         (mapAttrs'
           (name: _: nameValuePair "~/${commandDir}/${name}" {
             source = ./agent-shell/commands/${name};
-            repo = "decknix";
-            repoPath = "modules/home/options/editors/emacs/agent-shell/commands/${name}";
+            repo = "deckmacs";
+            repoPath = "modules/home/agent-shell/commands/${name}";
           })
           commandFiles))
       //
@@ -3748,8 +3767,8 @@ in
         (mapAttrs'
           (name: _: nameValuePair "~/${piPromptDir}/${name}" {
             source = ./agent-shell/commands/${name};
-            repo = "decknix";
-            repoPath = "modules/home/options/editors/emacs/agent-shell/commands/${name}";
+            repo = "deckmacs";
+            repoPath = "modules/home/agent-shell/commands/${name}";
           })
           commandFiles))
       //
@@ -3761,13 +3780,13 @@ in
       {
         "~/${guidelinesFile}" = {
           source = ./agent-shell/guidelines.md;
-          repo = "decknix";
-          repoPath = "modules/home/options/editors/emacs/agent-shell/guidelines.md";
+          repo = "deckmacs";
+          repoPath = "modules/home/agent-shell/guidelines.md";
         };
         "~/.claude/CLAUDE.md" = {
           source = ./agent-shell/guidelines.md;
-          repo = "decknix";
-          repoPath = "modules/home/options/editors/emacs/agent-shell/guidelines.md";
+          repo = "deckmacs";
+          repoPath = "modules/home/agent-shell/guidelines.md";
         };
       };
 
@@ -3789,6 +3808,8 @@ in
         # 1. interactive-buffers package group
         ++ (optionals (config.programs.deckmacs.packages.interactive-buffers.enable or true) [
           decknix-state-io-el
+          deckmacs-compat-el
+          deckmacs-state-el
           decknix-db-el
           decknix-agent-clipboard-el
           decknix-agent-table-el
@@ -3977,6 +3998,8 @@ in
         ;; loaded with no feature gate.  Side-effects (define-keys,
         ;; with-eval-after-load wiring, transient setup) stay here.
         (require 'decknix-state-io)
+        (require 'deckmacs-state nil t)
+        (require 'deckmacs-compat nil t)
         (require 'decknix-agent-shell-main)
         ;;; Agent Shell Configuration (auggie AI integration)
 

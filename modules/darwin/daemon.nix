@@ -42,6 +42,10 @@ let
   '';
 in
 {
+  imports = [
+    (mkAliasOptionModule [ "services" "deckmacs" ] [ "services" "emacs" "decknix" ])
+  ];
+
   options.services.emacs.decknix = {
     enable = mkOption {
       type = types.bool;

@@ -13,8 +13,34 @@
         lib.filter (file: lib.hasSuffix ".nix" (toString file))
           (lib.filesystem.listFilesRecursive dir);
 
-      homeModule = { ... }: {
-        imports = loadAll ./modules/home;
+      homeOptionAliases = [
+        "enable"
+        "package"
+        "completion"
+        "editing"
+        "ui"
+        "undo"
+        "project"
+        "development"
+        "magit"
+        "treemacs"
+        "languages"
+        "welcome"
+        "lsp"
+        "org"
+        "http"
+        "recording"
+        "agentShell"
+        "deckmacs"
+      ];
+
+      homeModule = { lib, ... }: {
+        imports = (loadAll ./modules/home)
+          ++ map (sub:
+            lib.mkAliasOptionModule
+              [ "programs" "deckmacs" sub ]
+              [ "programs" "emacs" "decknix" sub ]
+          ) homeOptionAliases;
       };
 
       darwinModule = ./modules/darwin/daemon.nix;

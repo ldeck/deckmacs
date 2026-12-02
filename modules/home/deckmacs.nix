@@ -1,9 +1,47 @@
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, options, ... }:
 
 with lib;
 
 let
   cfg = config.programs.emacs.decknix.deckmacs;
+  hasPostSwitchHooks = (((options.decknix or { }).cli or { }) ? postSwitchHooks);
+  deckmacsPostSwitch = pkgs.writeShellScriptBin "deckmacs-post-switch" ''
+    profile="$HOME/.nix-profile/bin/emacs"
+    if [ ! -e "$profile" ]; then
+      exit 0
+    fi
+    real_emacs="$(readlink -f "$profile" 2>/dev/null || true)"
+    wrapper="$(dirname "$real_emacs")/.emacs-wrapped"
+    if [ ! -f "$wrapper" ]; then
+      exit 0
+    fi
+    new_bin="$(sed -n 's/^exec \(\/nix\/store\/[^ ]*\).*/\1/p' "$wrapper" | head -1)"
+    new_cfg="$(sed -n 's/^export emacsWithPackages_siteLisp=\(.*\)\/share\/emacs\/site-lisp$/\1/p' "$wrapper" | head -1)"
+    reply="$(timeout 5 emacsclient -s server -e '(format "%s|%s|%s" invocation-directory (if (boundp '\''deckmacs--loaded-store-path) (or deckmacs--loaded-store-path "") "") (if (fboundp '\''deckmacs-reload) "yes" "no"))' 2>/dev/null || true)"
+    reply="''${reply#\"}"
+    reply="''${reply%\"}"
+    if [ -z "$reply" ]; then
+      echo "⚠️  Emacs daemon did not respond within 5s; cannot tell whether a restart is needed." >&2
+      exit 0
+    fi
+    inv_dir="''${reply%%|*}"
+    rest="''${reply#*|}"
+    loaded="''${rest%%|*}"
+    old_wrapper="$inv_dir/.emacs-wrapped"
+    old_bin=""
+    if [ -f "$old_wrapper" ]; then
+      old_bin="$(sed -n 's/^exec \(\/nix\/store\/[^ ]*\).*/\1/p' "$old_wrapper" | head -1)"
+    fi
+    if [ -n "$old_bin" ] && [ "$old_bin" != "$new_bin" ]; then
+      echo -e "\033[1;33m⚠️  EMACS RESTART NEEDED: Emacs binary changed; restart the server to use the new binary.\033[0m" >&2
+      echo "   To restart and restore every session: decknix switch --restart-emacs" >&2
+    elif [ "$loaded" = "$new_cfg" ]; then
+      echo "ℹ️  Emacs is up to date; no restart needed." >&2
+    else
+      echo -e "\033[1;33m⚠️  EMACS RESTART NEEDED: Emacs config changed; restart the server to load it safely.\033[0m" >&2
+      echo "   To restart and restore every session: decknix switch --restart-emacs" >&2
+    fi
+  '';
 in
 {
   options.programs.emacs.decknix.deckmacs = {
@@ -98,8 +136,14 @@ in
                             native-comp-eln-load-path))))
           rewritten))
 
+      (defun deckmacs--managed-prefix-p (name)
+        "Return non-nil when symbol NAME begins with `decknix-' or `deckmacs-'."
+        (and (stringp name)
+             (or (string-prefix-p "decknix-" name)
+                 (string-prefix-p "deckmacs-" name))))
+
       (defun deckmacs--unload-decknix-features ()
-        "Force-unload every loaded decknix-* feature.
+        "Force-unload every loaded decknix-* and deckmacs-* feature.
       `unload-feature' with FORCE=t bypasses the dependent-features check
       so we can unload in any order; the subsequent `load-file' on the
       new default.el re-runs every `(require 'decknix-...)' call which
@@ -109,15 +153,15 @@ in
         (let ((unloaded nil))
           (dolist (feat (copy-sequence features))
             (when (and (symbolp feat)
-                       (string-prefix-p "decknix-" (symbol-name feat)))
+                       (deckmacs--managed-prefix-p (symbol-name feat)))
               (when (ignore-errors (unload-feature feat t) t)
                 (push feat unloaded))))
           (nreverse unloaded)))
 
       (defun deckmacs--strip-stale-decknix-advice ()
         "Remove any advice whose function symbol starts with \"decknix-\"
-      and is currently fmakunbound.  Returns the count of advice-remove
-      calls.
+      or \"deckmacs-\" and is currently fmakunbound.  Returns the count of
+      advice-remove calls.
 
       `unload-feature' fmakunbounds a package's defuns but does NOT
       remove advice that OTHER function symbols have attached to
@@ -134,7 +178,7 @@ in
 
       Calling this between the unload and load-file steps guarantees
       the next load starts from a clean advice slate regardless of
-      which decknix-* module owned which advice."
+      which decknix-* or deckmacs-* module owned which advice."
         (let ((stripped 0))
           (mapatoms
            (lambda (sym)
@@ -143,8 +187,8 @@ in
                  (advice-mapc
                   (lambda (adv-fn _props)
                     (when (and (symbolp adv-fn)
-                               (string-prefix-p "decknix-"
-                                                (symbol-name adv-fn))
+                               (deckmacs--managed-prefix-p
+                                (symbol-name adv-fn))
                                (not (fboundp adv-fn)))
                       (push adv-fn to-remove)))
                   sym)
@@ -366,6 +410,11 @@ ${lib.optionalString config.programs.emacs.decknix.recording.enable ''
                   deckmacs--reload-history)))
         (setq deckmacs--initial-capture-done t))
     '';
-  };
+  } // optionalAttrs hasPostSwitchHooks {
+    decknix.cli.postSwitchHooks.deckmacs-post-switch = {
+      description = "Check running deckmacs daemon status after decknix switch";
+      command = "${deckmacsPostSwitch}/bin/deckmacs-post-switch";
+    };
+  });
 }
 
