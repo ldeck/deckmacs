@@ -17,7 +17,7 @@ let
     fi
     new_bin="$(sed -n 's/^exec \(\/nix\/store\/[^ ]*\).*/\1/p' "$wrapper" | head -1)"
     new_cfg="$(sed -n 's/^export emacsWithPackages_siteLisp=\(.*\)\/share\/emacs\/site-lisp$/\1/p' "$wrapper" | head -1)"
-    reply="$(timeout 5 emacsclient -s server -e '(format "%s|%s|%s" invocation-directory (if (boundp '\''deckmacs--loaded-store-path) (or deckmacs--loaded-store-path "") "") (if (fboundp '\''deckmacs-reload) "yes" "no"))' 2>/dev/null || true)"
+    reply="$(timeout 5 emacsclient -s server -e '(format "%s|%s|%s" invocation-directory (if (boundp (intern "deckmacs--loaded-store-path")) (or deckmacs--loaded-store-path "") "") (if (fboundp (intern "deckmacs-reload")) "yes" "no"))' 2>/dev/null || true)"
     reply="''${reply#\"}"
     reply="''${reply%\"}"
     if [ -z "$reply" ]; then
@@ -52,7 +52,7 @@ in
     };
   };
 
-  config = mkIf cfg.enable {
+  config = mkIf cfg.enable ({
     programs.emacs.extraConfig = ''
       ;;; Deckmacs — Framework Management (C-c D)
       ;;; Provides hot-reload, status, and diagnostics for the Emacs configuration.
