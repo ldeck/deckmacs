@@ -242,20 +242,32 @@ distinguishes a conflict from a failing build."
    ((decknix--hub-awaiting-rereview-p item) (decknix--hub-icon "↻" 'warning))
    (t "")))
 
+(defun decknix--hub-pr-merge-approved-p (item)
+  "Return non-nil when ITEM\='s approval satisfies CODEOWNERS and enables merging.
+
+False when someone approved (`approvers\=' non-empty) while GitHub still keeps
+`review_decision\=' at `\"REVIEW_REQUIRED\"' or `merge_state\=' at `\"BLOCKED\"'
+\(for example an approver outside the required CODEOWNERS team), or when
+unresolved human threads still block merging."
+  (and (decknix--hub-pr-approved-p item)
+       (not (decknix--hub-review-blocked-p item))
+       (not (equal (alist-get 'review_decision item) "REVIEW_REQUIRED"))
+       (not (equal (alist-get 'merge_state item) "BLOCKED"))
+       (not (decknix--hub-pr-blocked-by-threads-p item))))
+
 (defun decknix--hub-approved-icon (item)
-  "Return a green tick when ITEM is approved and nothing blocks it.
+  "Return a tick when ITEM is approved and not blocked by CHANGES_REQUESTED.
 
-Approval had been carried by weight alone -- a bold circle -- which does
-not read at a glance: a green circle meaning only \"the build passes\" was
-reported as looking approved.  Every other review fact already has its
-own marker beside the circle (`⊖\=' changes requested, `↻\=' approval
-gone stale, `!\=' conflict), so approval gets one too.
-
-Same conditions as the bold: not while a reviewer is blocking, and not
-once later pushes have made the approval stale."
+Green (`success\=') when the approval satisfies CODEOWNERS and enables merging
+\(`decknix--hub-pr-merge-approved-p\='); yellow (`warning\=') when someone
+approved (`approvers\=' non-empty) but lacks CODEOWNERS authority
+\(`review_decision\=' is `\"REVIEW_REQUIRED\"') or merging remains blocked
+\(`merge_state\=' is `\"BLOCKED\"')."
   (if (and (decknix--hub-pr-approved-p item)
            (not (decknix--hub-review-blocked-p item)))
-      (decknix--hub-icon "✓" 'success)
+      (decknix--hub-icon
+       "✓"
+       (if (decknix--hub-pr-merge-approved-p item) 'success 'warning))
     ""))
 
 (defun decknix--hub-conflict-icon (item)

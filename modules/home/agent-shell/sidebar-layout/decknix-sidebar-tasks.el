@@ -127,6 +127,10 @@ add their titles and branches."
                               (fboundp 'decknix--hub-pr-approved-p)
                               (decknix--hub-pr-approved-p raw)
                               (not (eq (alist-get 'review_stale raw) t))))
+               (merge-approved (and approved
+                                    (if (fboundp 'decknix--hub-pr-merge-approved-p)
+                                        (decknix--hub-pr-merge-approved-p raw)
+                                      t)))
                (num (plist-get p :number))
                (badge (cond ((and stage (not (string-empty-p stage))) stage)
                             ((and num approved) (format "✓#%s" num))
@@ -134,7 +138,8 @@ add their titles and branches."
                             (t nil)))
                (bface (cond ((and stage (string-match-p "✓" stage)) 'success)
                             ((and stage (string-match-p "⇢" stage)) '(:foreground "#7dcfff"))
-                            (approved 'success)
+                            (merge-approved 'success)
+                            (approved 'warning)
                             (t 'font-lock-comment-face))))
           (when badge
             (dolist (k keys)

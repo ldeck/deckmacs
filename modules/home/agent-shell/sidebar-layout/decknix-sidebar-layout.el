@@ -1356,6 +1356,9 @@ shipped is muted."
          (conflict (equal (alist-get 'mergeable p) "CONFLICTING"))
          (decision (alist-get 'review_decision p))
          (approved (decknix--hub-pr-approved-p p))
+         (merge-approved (if (fboundp 'decknix--hub-pr-merge-approved-p)
+                             (decknix--hub-pr-merge-approved-p p)
+                           (equal decision "APPROVED")))
          (ci (alist-get 'status (alist-get 'ci p)))
          (unres (or (alist-get 'unresolved_total p)
                     (alist-get 'unresolved_threads p)
@@ -1371,7 +1374,7 @@ shipped is muted."
      ((or (> unres 0) (and needs (not approved))) 1)
      (draft 4)
      ((or (equal ci "pending") (equal ci "running")) 2)
-     (approved 3)
+     (merge-approved 3)
      (t 2))))
 
 (defun decknix--layout-wt-severity (wt)

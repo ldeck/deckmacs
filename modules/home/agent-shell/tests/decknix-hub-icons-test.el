@@ -880,5 +880,20 @@ merge a PR whose decision sits at CHANGES_REQUESTED."
   (should (equal "" (decknix--hub-approved-icon
                      '((state . "OPEN") (review_decision . "CHANGES_REQUESTED") (approvers . ("jo")))))))
 
+(ert-deftest decknix-hub-icons--non-codeowner-approval-gets-yellow-tick ()
+  "An approval that does not satisfy CODEOWNERS (`REVIEW_REQUIRED' / `BLOCKED')
+renders `✓' in `warning' (yellow); an approval with merge power renders `✓'
+in `success' (green)."
+  (let ((power (decknix--hub-approved-icon
+                '((state . "OPEN") (review_decision . "APPROVED")
+                  (merge_state . "CLEAN") (approvers . ("liaodaniel")))))
+        (non-owner (decknix--hub-approved-icon
+                    '((state . "OPEN") (review_decision . "REVIEW_REQUIRED")
+                      (merge_state . "BLOCKED") (approvers . ("abatten187"))))))
+    (should (equal "✓" (substring-no-properties power)))
+    (should (eq 'success (get-text-property 0 'face power)))
+    (should (equal "✓" (substring-no-properties non-owner)))
+    (should (eq 'warning (get-text-property 0 'face non-owner)))))
+
 (provide 'decknix-hub-icons-test)
 ;;; decknix-hub-icons-test.el ends here
