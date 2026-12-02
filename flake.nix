@@ -25,5 +25,9 @@
 
       darwinModules.default = darwinModule;
       darwinModules.daemon = darwinModule;
+
+      lib = {
+        mkTestedPackage = import ./lib/mkTestedPackage.nix;
+      };
     };
 }

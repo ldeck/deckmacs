@@ -3786,8 +3786,32 @@ in
         # since they exist to flip what the workspace sidebar renders.
         # URL parsing is foundational (linked PRs, quick actions, repo
         # linking, hub) so it ships whenever agent-shell is enabled at all.
-        ++ [
+        # 1. interactive-buffers package group
+        ++ (optionals (config.programs.deckmacs.packages.interactive-buffers.enable or true) [
           decknix-state-io-el
+          decknix-db-el
+          decknix-agent-clipboard-el
+          decknix-agent-table-el
+          decknix-agent-copy-region-el
+          decknix-browse-el
+          decknix-plan-review-el
+          decknix-record-el
+          decknix-capture-el
+          decknix-winner-safe-el
+          decknix-window-balance-el
+        ])
+        # 2. boards package group
+        ++ (optionals (config.programs.deckmacs.packages.boards.enable or true) [
+          decknix-session-board-model-el
+          decknix-session-board-el
+          decknix-forge-board-model-el
+          decknix-forge-board-el
+          decknix-review-threads-el
+          decknix-review-board-model-el
+          decknix-board-el
+        ])
+        # 3. agent-workspace package group
+        ++ (optionals (config.programs.deckmacs.packages.agent-workspace.enable or true) [
           decknix-agent-provider-el
           decknix-agent-purposes-el
           decknix-agent-url-parse-el
@@ -3821,15 +3845,11 @@ in
           decknix-session-state-el
           decknix-agent-auto-close-el
           decknix-agent-session-id-el
-          decknix-db-el
-          decknix-agent-clipboard-el
           decknix-agent-help-el
           decknix-agent-header-el
           decknix-agent-tab-status-el
           decknix-attention-el
           decknix-focus-el
-          decknix-agent-table-el
-          decknix-agent-copy-region-el
           decknix-agent-buffer-lookup-el
           decknix-agent-conv-hidden-el
           decknix-agent-context-history-el
@@ -3845,17 +3865,12 @@ in
           decknix-agent-jump-target-el
           decknix-agent-input-ring-el
           decknix-agent-session-lifecycle-el
-          decknix-session-board-model-el
-          decknix-session-board-el
-          decknix-forge-board-model-el
-          decknix-forge-board-el
           decknix-session-assoc-el
           decknix-ship-el
           decknix-ship-progress-el
           decknix-sidebar-layout-el
           decknix-sidebar-layout-render-el
           decknix-sidebar-tasks-el
-          decknix-browse-el
           decknix-repo-sync-el
           decknix-repo-sync-actions-el
           decknix-agent-compose-queue-el
@@ -3868,8 +3883,6 @@ in
           decknix-agent-resume-native-el
           decknix-agent-prompt-probe-el
           decknix-hub-pr-memory-el
-          decknix-review-threads-el
-          decknix-plan-review-el
           decknix-task-lineage-el
           decknix-hub-wt-stale-el
           decknix-agent-welcome-el
@@ -3883,18 +3896,12 @@ in
           decknix-hub-review-identity-el
           decknix-hub-review-status-el
           decknix-hub-review-priority-el
-          decknix-review-board-model-el
           decknix-session-urls-el
           decknix-agent-acp-trace-el
-          decknix-record-el
           decknix-layout-groups-el
           decknix-layout-persist-el
           decknix-perf-hitch-el
           decknix-perf-hitch-autofile-el
-          decknix-capture-el
-          decknix-board-el
-          decknix-winner-safe-el
-          decknix-window-balance-el
           decknix-agent-subagent-state-el
           decknix-agent-resourcing-el
           decknix-agent-rg-search-command-el
@@ -3906,7 +3913,7 @@ in
           decknix-agent-review-submit-el
           decknix-agent-re-review-el
           decknix-agent-cwd-cache-el
-        ]
+        ])
         ++ (optional cfg.hub.enable decknix-progress-el)
         ++ (optional cfg.hub.enable decknix-hub-age-presets-el)
         ++ (optional cfg.hub.enable decknix-hub-file-event-el)

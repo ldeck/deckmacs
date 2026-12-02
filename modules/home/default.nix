@@ -15,6 +15,24 @@ let
   baseEmacsPackage = pkgs.emacs;
 in
 {
+  options.programs.deckmacs.packages = {
+    interactive-buffers.enable = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Enable deckmacs interactive buffer packages (state-io, tables, copy/export, plan-review, capture, db).";
+    };
+    agent-workspace.enable = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Enable deckmacs multi-agent workspace, sidebar, session broker, and resume packages.";
+    };
+    boards.enable = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Enable deckmacs board packages (Session Board, Review Board, Forge Board, Coordination Board, PR Review view).";
+    };
+  };
+
   options.programs.emacs.decknix = {
     enable = mkOption {
       type = types.bool;
