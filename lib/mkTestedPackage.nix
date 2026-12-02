@@ -1,46 +1,29 @@
-pkgs:
-let
-  lib = pkgs.lib;
-in
+# Build a byte-compiled Elisp package and run its ERT test suite inside the Nix
+# build (`postBuild`), so any failing test fails the derivation.
+{ lib, trivialBuild }:
 { pname
-, src
-, testsDir
+, version ? "0.1.0"
+, root ? null
+, files ? [ ]
+, src ? (lib.fileset.toSource { inherit root; fileset = lib.fileset.unions files; })
 , packageRequires ? [ ]
-, testFiles ? [ ]
+, tests ? [ ]
 , testInputs ? [ ]
-, extraSiteFiles ? [ ]
-, helpersFile ? null
+, extraLoadPaths ? [ ]
 }:
-(pkgs.emacsPackages.trivialBuild {
-  inherit pname src packageRequires;
-  version = "0.1";
-}).overrideAttrs (old: {
-  nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ testInputs;
-  installPhase = ''
-    runHook preInstall
-    LISPDIR=$out/share/emacs/site-lisp
-    install -d $LISPDIR
-    install ${pname}.el ${pname}.elc $LISPDIR
-    ${lib.concatMapStringsSep "\n    "
-      (f: ''install ${f} ${lib.removeSuffix ".el" f}.elc $LISPDIR'')
-      extraSiteFiles}
-    runHook postInstall
-  '';
-  postBuild = (old.postBuild or "") + lib.optionalString (testFiles != [ ]) ''
-    echo "==> Running ERT characterisation tests for ${pname}"
-    deckmacs_tests_dir=$(mktemp -d)
-    ${lib.optionalString (helpersFile != null) ''
-      cp ${helpersFile} "$deckmacs_tests_dir/decknix-test-helpers.el"
-    ''}
-    ${lib.concatMapStringsSep "\n    "
-      (f: ''cp ${testsDir + "/${f}"} "$deckmacs_tests_dir/${f}"'') testFiles}
-    emacs -batch -Q \
-      -L . \
-      -L "$deckmacs_tests_dir" \
+trivialBuild {
+  inherit pname version src packageRequires;
+  nativeBuildInputs = testInputs;
+  postBuild = lib.optionalString (tests != [ ]) ''
+    echo "==> Running ERT tests for ${pname}"
+    tests_dir=$(mktemp -d)
+    ${lib.concatMapStrings (t: ''cp ${t} "$tests_dir/${baseNameOf t}"
+    '') tests}
+    emacs -batch -Q -L . -L "$tests_dir" \
+      ${lib.concatMapStringsSep " " (p: "-L ${p}") extraLoadPaths} \
       -l ert \
-      ${lib.concatMapStringsSep " \\\n      "
-        (f: "-l ${lib.removeSuffix ".el" f}") testFiles} \
+      ${lib.concatMapStringsSep " " (t: "-l ${lib.removeSuffix ".el" (baseNameOf t)}") tests} \
       -f ert-run-tests-batch-and-exit
-    rm -rf "$deckmacs_tests_dir"
+    rm -rf "$tests_dir"
   '';
-})
+}
