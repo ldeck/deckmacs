@@ -33,6 +33,44 @@ in
     };
   };
 
+  options.programs.deckmacs.integrations.decknix = {
+    enable = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Enable integration with the decknix CLI, hub daemon, and session broker (Slice 15).";
+    };
+    sessions.enable = mkOption {
+      type = types.bool;
+      default = config.programs.deckmacs.integrations.decknix.enable;
+      defaultText = literalExpression "config.programs.deckmacs.integrations.decknix.enable";
+      description = "Enable shared session store (~/.config/decknix/agent-sessions.json) integration.";
+    };
+    hub.enable = mkOption {
+      type = types.bool;
+      default = config.programs.deckmacs.integrations.decknix.enable;
+      defaultText = literalExpression "config.programs.deckmacs.integrations.decknix.enable";
+      description = "Enable decknix-hub feed integration (~/.config/decknix/hub/*.json).";
+    };
+    broker.enable = mkOption {
+      type = types.bool;
+      default = config.programs.deckmacs.integrations.decknix.enable;
+      defaultText = literalExpression "config.programs.deckmacs.integrations.decknix.enable";
+      description = "Enable decknix-agent-broker socket integration.";
+    };
+    repoSync.enable = mkOption {
+      type = types.bool;
+      default = config.programs.deckmacs.integrations.decknix.enable;
+      defaultText = literalExpression "config.programs.deckmacs.integrations.decknix.enable";
+      description = "Enable decknix repo-sync status integration (~/.config/decknix/repo-sync.json).";
+    };
+    worktrees.enable = mkOption {
+      type = types.bool;
+      default = config.programs.deckmacs.integrations.decknix.enable;
+      defaultText = literalExpression "config.programs.deckmacs.integrations.decknix.enable";
+      description = "Enable decknix worktree registry integration (~/.config/decknix/hub/worktrees.el).";
+    };
+  };
+
   options.programs.emacs.decknix = {
     enable = mkOption {
       type = types.bool;

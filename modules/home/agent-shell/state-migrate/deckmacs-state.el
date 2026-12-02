@@ -68,6 +68,43 @@
 (defconst deckmacs-migration-marker-file ".migrated-from-decknix"
   "Marker file written inside `deckmacs-config-directory' once migration completes.")
 
+(defconst deckmacs-accepted-contract-major 1
+  "Major semver of `decknix-contract.json' accepted by this release of deckmacs.")
+
+(defconst deckmacs-expected-conv-key-canonical-length 200
+  "Expected `convKeyCanonicalLength' in `decknix-contract.json'.")
+
+(defconst deckmacs-expected-canonical-key-version 1
+  "Expected `canonicalKeyVersion' in `decknix-contract.json'.")
+
+(defun deckmacs-validate-contract (contract)
+  "Validate parsed `decknix-contract.json' alist CONTRACT.
+Signals an error if the major `contractVersion' does not match
+`deckmacs-accepted-contract-major' or if shared constants/paths drift.
+Returns t when valid."
+  (let* ((ver (or (alist-get 'contractVersion contract) ""))
+         (major (string-to-number (car (split-string ver "\\."))))
+         (constants (alist-get 'constants contract))
+         (conv-len (alist-get 'convKeyCanonicalLength constants))
+         (key-ver (alist-get 'canonicalKeyVersion constants))
+         (paths (alist-get 'paths contract))
+         (sessions-path (alist-get 'agentSessions paths))
+         (repos-path (alist-get 'repoSync paths)))
+    (unless (= major deckmacs-accepted-contract-major)
+      (error "deckmacs contract major mismatch: got %s (major %d), expected major %d"
+             ver major deckmacs-accepted-contract-major))
+    (unless (eql conv-len deckmacs-expected-conv-key-canonical-length)
+      (error "deckmacs contract convKeyCanonicalLength mismatch: got %S, expected %d"
+             conv-len deckmacs-expected-conv-key-canonical-length))
+    (unless (eql key-ver deckmacs-expected-canonical-key-version)
+      (error "deckmacs contract canonicalKeyVersion mismatch: got %S, expected %d"
+             key-ver deckmacs-expected-canonical-key-version))
+    (unless (equal sessions-path "~/.config/decknix/agent-sessions.json")
+      (error "deckmacs contract agentSessions path drift: %S" sessions-path))
+    (unless (equal repos-path "~/.config/decknix/repo-sync.json")
+      (error "deckmacs contract repoSync path drift: %S" repos-path))
+    t))
+
 (defun deckmacs-migration-marker-path (&optional config-dir)
   "Return the path to `.migrated-from-decknix' inside CONFIG-DIR."
   (expand-file-name deckmacs-migration-marker-file

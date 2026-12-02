@@ -54,6 +54,7 @@
 
       lib = {
         mkTestedPackage = import ./lib/mkTestedPackage.nix;
+        contract = builtins.fromJSON (builtins.readFile ./contract/decknix-contract.json);
       };
     };
 }
