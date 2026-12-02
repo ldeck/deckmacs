@@ -1114,8 +1114,13 @@ The same tag the dispatcher's interrupt policy trusts by default
   "Regexp matching the session tag that marks a lane, e.g. `lane-03'.")
 
 (defun decknix--layout-coordinator-p (session)
-  "Return non-nil when SESSION carries a coordinator tag."
-  (and (seq-intersection (nth 1 session) decknix-sidebar-layout-coordinator-tags) t))
+  "Return non-nil when SESSION carries a coordinator tag or has `decknix-coordinator-mode' enabled."
+  (or (and (seq-intersection (nth 1 session) decknix-sidebar-layout-coordinator-tags) t)
+      (let ((buf (and (stringp (nth 0 session)) (get-buffer (nth 0 session)))))
+        (and buf (buffer-live-p buf)
+             (local-variable-p 'decknix-coordinator-mode buf)
+             (buffer-local-value 'decknix-coordinator-mode buf)
+             t))))
 
 (defun decknix--layout-lane-tag-p (tag)
   "Return non-nil when TAG marks a lane."

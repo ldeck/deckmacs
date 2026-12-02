@@ -2417,6 +2417,19 @@ let
     ];
   };
 
+  # Coordinator mode (`decknix-coordinator-mode', `C-c s M'), engine-pool
+  # mode (`decknix-coordinator-engine-mode', `C-c s E'), lane drill-down
+  # (`C-c s g' / `C-c s G' / `C-c s ^'), and coordinator <-> lane message
+  # queue & log viewer (`*Coordinator Messages*', `C-c s m').
+  decknix-agent-coordinator-el = mkEmacsTestedPackage {
+    pname = "decknix-agent-coordinator";
+    src = ./agent-shell/coordinator;
+    packageRequires = [ ];
+    testFiles = [
+      "decknix-agent-coordinator-test.el"
+    ];
+  };
+
   # Remembers which PR a branch had, so a merged worktree stops rendering
   # as `wip' with its number thrown away.  `wip' is meant to mean "not yet
   # promoted to a PR"; it also meant "PR merged", because a placeholder row
@@ -3905,6 +3918,7 @@ in
           decknix-agent-prompt-probe-el
           decknix-hub-pr-memory-el
           decknix-task-lineage-el
+          decknix-agent-coordinator-el
           decknix-hub-wt-stale-el
           decknix-agent-welcome-el
           decknix-agent-turn-signals-el
@@ -4620,6 +4634,9 @@ in
         (require 'decknix-task-lineage)
         (require 'decknix-task-journey)
         (declare-function decknix-task-journey "decknix-task-journey" (&optional buffer))
+        ;; `C-c s M' / `E' / `g' / `G' / `^' / `m': Coordinator & Engine-Pool
+        ;; modes, lane drill-down/tiling, and message queue/log viewer.
+        (require 'decknix-agent-coordinator nil t)
         ;; The URLs a session is handling: `C-c s O' / `U' / `<' / `>' in
         ;; every agent-shell buffer (bound with the rest of the local
         ;; `C-c s' map below), and `decknix-review-session-mode' switched on
@@ -9033,6 +9050,13 @@ returns a fresh plist so the caller's is not mutated."
                       (define-key map (kbd "P") 'decknix-plan-review)
                       ;; C-c s j: per-session subtask-journey timeline (#155).
                       (define-key map (kbd "j") 'decknix-task-journey)
+                      ;; Coordinator & Engine-Pool modes, lane drill-down/tiling, and message log
+                      (define-key map (kbd "M") 'decknix-coordinator-mode)
+                      (define-key map (kbd "E") 'decknix-coordinator-engine-configure)
+                      (define-key map (kbd "g") 'decknix-coordinator-jump-to-lane)
+                      (define-key map (kbd "G") 'decknix-coordinator-tile-lanes)
+                      (define-key map (kbd "^") 'decknix-coordinator-up-to-coordinator)
+                      (define-key map (kbd "m") 'decknix-coordinator-messages)
                       ;; C-c s t — session-scoped tags sub-prefix
                       (define-key tag-map (kbd "l") 'decknix-agent-tag-show)
                       (define-key tag-map (kbd "a") 'decknix-agent-tag-add)

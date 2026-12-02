@@ -1,0 +1,689 @@
+;;; decknix-agent-coordinator.el --- Coordinator & Engine-Pool Modes, Lane Drill-down, and Message Log -*- lexical-binding: t; -*-
+
+;; Author: deckmacs
+;; Maintainer: deckmacs
+;; Package-Requires: ((emacs "29.1"))
+;; Keywords: agent, coordinator, lanes, engine, dispatch
+
+;;; Commentary:
+;;
+;; Makes any interactive `agent-shell' session toggleable into a Coordinator
+;; (`decknix-coordinator-mode', `C-c s M'), accompanied by an Engine Pool
+;; configuration (`decknix-coordinator-engine-mode', `C-c s E') that defines
+;; which engine tiers (`v8', `vtx', `v12', `v6', `cdx', `loc') and how many
+;; cylinders / lanes (`:max-lanes', `:warm-lanes') the coordinator drives.
+;;
+;; Visual & interactive capabilities:
+;;   1. Header-line badges (`decknix-coordinator-header-badge'):
+;;      - Coordinator sessions show `👑 COORD [active/max cyl · engines]'
+;;      - Coordinated lane sessions show `⛓ LANE NN → <coordinator>'
+;;   2. Drilling into underlying engine lanes from a coordinator:
+;;      - `C-c s l' (`decknix-coordinator-jump-to-lane'): completion picker
+;;        over the coordinator's lanes (showing slot, engine badge, status,
+;;        and tags) to jump straight to a lane.
+;;      - `C-c s L' (`decknix-coordinator-tile-lanes'): split/tile the frame
+;;        into a grid of the coordinator's live lanes (toggle back to the
+;;        coordinator alone when already tiled or with `C-u').
+;;      - `C-c s ^' (`decknix-coordinator-up-to-coordinator'): from any lane
+;;        under coordination, jump back to its parent coordinator buffer.
+;;   3. Message Queue & Log viewer (`*Coordinator Messages*', `C-c s m'):
+;;      - Displays pending/inflight dispatch requests, per-buffer held compose
+;;        queues, and recent dispatch receipts + answered tails between the
+;;        coordinator and its lanes, with `f' to filter to a specific lane,
+;;        `RET' to inspect full reply tail, and `j' to jump to the lane.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'json)
+(require 'map)
+(require 'seq)
+(require 'subr-x)
+
+(defgroup decknix-coordinator nil
+  "Coordinator mode, engine-pool configuration, and lane drill-down."
+  :group 'tools)
+
+(defface decknix-coordinator-badge-face
+  '((t :foreground "#e0af68" :weight bold))
+  "Face for the `👑 COORD' badge in a coordinator session's header-line."
+  :group 'decknix-coordinator)
+
+(defface decknix-coordinator-lane-badge-face
+  '((t :foreground "#7dcfff" :weight bold))
+  "Face for the `⛓ LANE' badge in a coordinated lane session's header-line."
+  :group 'decknix-coordinator)
+
+(defcustom decknix-coordinator-default-engines '("v8" "vtx")
+  "Default engine tiers available to a coordinator's lane pool.
+Common tiers:
+  `v12'  Claude Opus 5.5 (deep architecture / review)
+  `v10'  Claude Fable 5.2
+  `v8'   Claude Sonnet 5.5 (workhorse implementation)
+  `v6'   Claude Haiku 5.5 (fast triage)
+  `vtx'  Gemini 4 Argon on Vertex AI (uncapped ADC pool)
+  `cdx'  OpenAI Codex
+  `loc'  Local llama-server (:11480)"
+  :type '(repeat string)
+  :group 'decknix-coordinator)
+
+(defcustom decknix-coordinator-default-max-lanes 8
+  "Default maximum number of concurrent lane cylinders for a coordinator.
+Nil means unbounded dynamic scaling."
+  :type '(choice integer (const :tag "Unbounded" nil))
+  :group 'decknix-coordinator)
+
+(defcustom decknix-coordinator-default-warm-lanes 4
+  "Default number of warm idle lanes retained before idle reaping."
+  :type 'integer
+  :group 'decknix-coordinator)
+
+(defconst decknix-coordinator-engine-presets
+  '(("v8 (Sonnet workhorse)"            . ("v8"))
+    ("v8+vtx (Sonnet + Vertex Argon)"   . ("v8" "vtx"))
+    ("v12+v8 (Opus + Sonnet)"           . ("v12" "v8"))
+    ("vtx (Vertex Argon uncapped)"      . ("vtx"))
+    ("v8+vtx+loc (Hybrid cloud+local)"  . ("v8" "vtx" "loc"))
+    ("all (v12, v8, v6, vtx, cdx, loc)" . ("v12" "v8" "v6" "vtx" "cdx" "loc")))
+  "Named presets for `decknix-coordinator-engine-configure'.")
+
+(defvar-local decknix-coordinator--engine-spec nil
+  "Buffer-local engine pool plist for a coordinator buffer:
+`(:engines LIST :max-lanes INT-OR-NIL :warm-lanes INT)'.")
+
+(defvar-local decknix-coordinator--saved-window-config nil
+  "Saved window configuration before `decknix-coordinator-tile-lanes'.")
+
+;; Forward declarations
+(declare-function agent-shell-buffers "agent-shell" ())
+(declare-function decknix--agent-tags-for-buffer "decknix-agent-tags-read" (buffer))
+(declare-function decknix--header-update "decknix-agent-header" ())
+(declare-function decknix--hub-paint-sidebar "decknix-hub-sidebar-paint" (&optional force))
+
+;; ── Engine Pool Mode & Configuration ─────────────────────────────────
+
+(defun decknix-coordinator-engine-spec (&optional buffer)
+  "Return the engine pool spec plist for BUFFER (default `current-buffer')."
+  (with-current-buffer (or buffer (current-buffer))
+    (or decknix-coordinator--engine-spec
+        (list :engines decknix-coordinator-default-engines
+              :max-lanes decknix-coordinator-default-max-lanes
+              :warm-lanes decknix-coordinator-default-warm-lanes))))
+
+(defun decknix-coordinator-engine-summary (&optional buffer active-count)
+  "Return a compact summary string like `6/8 cyl · v8+vtx' for BUFFER.  Pure."
+  (let* ((spec (decknix-coordinator-engine-spec buffer))
+         (engines (or (plist-get spec :engines) '("v8")))
+         (max-l (plist-get spec :max-lanes))
+         (eng-str (string-join engines "+"))
+         (cyl-str (cond
+                   ((and (numberp active-count) (numberp max-l))
+                    (format "%d/%d cyl" active-count max-l))
+                   ((numberp active-count)
+                    (format "%d cyl" active-count))
+                   ((numberp max-l)
+                    (format "≤%d cyl" max-l))
+                   (t "dyn cyl"))))
+    (format "%s · %s" cyl-str eng-str)))
+
+;;;###autoload
+(define-minor-mode decknix-coordinator-engine-mode
+  "Accompanying minor mode governing a coordinator's engine pool and cylinder cap."
+  :lighter nil
+  (when (and decknix-coordinator-engine-mode
+             (null decknix-coordinator--engine-spec))
+    (setq decknix-coordinator--engine-spec
+          (list :engines decknix-coordinator-default-engines
+                :max-lanes decknix-coordinator-default-max-lanes
+                :warm-lanes decknix-coordinator-default-warm-lanes))))
+
+;;;###autoload
+(defun decknix-coordinator-engine-configure (&optional engines max-lanes warm-lanes)
+  "Configure the engine pool (ENGINES, MAX-LANES cylinders, WARM-LANES) for the current coordinator."
+  (interactive
+   (let* ((preset-choice (completing-read
+                          "Engine pool preset (or type comma-separated tiers): "
+                          (mapcar #'car decknix-coordinator-engine-presets)
+                          nil nil))
+          (preset (cdr (assoc preset-choice decknix-coordinator-engine-presets)))
+          (engs (or preset
+                    (split-string preset-choice "[, +]+" t "[ \t]+")))
+          (max-str (read-string
+                    (format "Max concurrent lanes/cylinders (blank for unbounded, default %s): "
+                            (or decknix-coordinator-default-max-lanes "unbounded"))
+                    (if decknix-coordinator-default-max-lanes
+                        (number-to-string decknix-coordinator-default-max-lanes)
+                      "")))
+          (max-l (if (string-empty-p (string-trim max-str))
+                     nil
+                   (max 1 (string-to-number max-str))))
+          (warm (read-number "Warm idle lanes to retain: "
+                             (or decknix-coordinator-default-warm-lanes 4))))
+     (list engs max-l warm)))
+  (setq decknix-coordinator--engine-spec
+        (list :engines (or engines '("v8"))
+              :max-lanes max-lanes
+              :warm-lanes (or warm-lanes 4)))
+  (decknix-coordinator-engine-mode 1)
+  (unless (bound-and-true-p decknix-coordinator-mode)
+    (decknix-coordinator-mode 1))
+  (when (and (numberp warm-lanes) (boundp 'decknix-agent-dispatch-warm-lanes))
+    (setq decknix-agent-dispatch-warm-lanes warm-lanes))
+  (when (fboundp 'decknix--header-update)
+    (ignore-errors (decknix--header-update)))
+  (when (fboundp 'decknix--hub-paint-sidebar)
+    (ignore-errors (decknix--hub-paint-sidebar t)))
+  (message "Coordinator engine pool: %s"
+           (decknix-coordinator-engine-summary (current-buffer))))
+
+;; ── Coordinator Minor Mode & Lane Discovery ──────────────────────────
+
+(defun decknix-coordinator-buffer-p (&optional buffer)
+  "Return non-nil when BUFFER is a coordinator (by mode or `coordinator' tag)."
+  (let ((buf (or buffer (current-buffer))))
+    (and (buffer-live-p buf)
+         (with-current-buffer buf
+           (or (bound-and-true-p decknix-coordinator-mode)
+               (let ((tags (and (fboundp 'decknix--agent-tags-for-buffer)
+                                (ignore-errors (decknix--agent-tags-for-buffer buf)))))
+                 (and (member "coordinator" tags) t))
+               (string-match-p "\\bcoordinator\\b" (buffer-name buf)))))))
+
+(defun decknix-coordinator--lane-code-from-tags-or-name (tags name)
+  "Extract short lane code (e.g. \"05\") from TAGS or buffer NAME, or nil.  Pure."
+  (let ((tag-hit (seq-find (lambda (tg)
+                             (and (stringp tg)
+                                  (string-match "\\`lane-0*\\([0-9]+\\)\\'" tg)))
+                           tags)))
+    (cond
+     (tag-hit
+      (string-match "\\`lane-0*\\([0-9]+\\)\\'" tag-hit)
+      (format "%02d" (string-to-number (match-string 1 tag-hit))))
+     ((and (stringp name)
+           (string-match "\\blane-0*\\([0-9]+\\)\\b" name))
+      (format "%02d" (string-to-number (match-string 1 name))))
+     (t nil))))
+
+(defun decknix-coordinator--scope-tags (buf)
+  "Return non-role scope tags for BUF (excluding `coordinator' and `lane-*')."
+  (let ((tags (and (fboundp 'decknix--agent-tags-for-buffer)
+                   (ignore-errors (decknix--agent-tags-for-buffer buf)))))
+    (seq-remove (lambda (tg)
+                  (or (equal tg "coordinator")
+                      (string-match-p "\\`lane-[0-9]+\\'" tg)))
+                tags)))
+
+(defun decknix-coordinator-lanes-for (&optional coord-buffer)
+  "Return a sorted list of live lane plists belonging to COORD-BUFFER.
+Each entry is `(:buffer BUF :name STR :code STR :status STR :engine STR :tags LIST)'."
+  (let* ((cbuf (or coord-buffer (current-buffer)))
+         (cscope (decknix-coordinator--scope-tags cbuf))
+         (cws (with-current-buffer cbuf
+                (and (boundp 'decknix--agent-session-workspace)
+                     decknix--agent-session-workspace)))
+         (all-bufs (if (fboundp 'agent-shell-buffers)
+                       (agent-shell-buffers)
+                     (seq-filter (lambda (b)
+                                   (with-current-buffer b
+                                     (derived-mode-p 'agent-shell-mode)))
+                                 (buffer-list))))
+         (lanes nil))
+    (dolist (b all-bufs)
+      (when (and (buffer-live-p b)
+                 (not (eq b cbuf))
+                 (not (decknix-coordinator-buffer-p b)))
+        (let* ((tags (and (fboundp 'decknix--agent-tags-for-buffer)
+                          (ignore-errors (decknix--agent-tags-for-buffer b))))
+               (code (decknix-coordinator--lane-code-from-tags-or-name tags (buffer-name b)))
+               (bws (with-current-buffer b
+                      (and (boundp 'decknix--agent-session-workspace)
+                           decknix--agent-session-workspace)))
+               (shared-scope (and cscope tags (seq-intersection cscope tags)))
+               (same-ws (and cws bws (equal (directory-file-name cws)
+                                            (directory-file-name bws)))))
+          (when (and code (or shared-scope same-ws (null cscope)))
+            (let ((status (with-current-buffer b
+                            (if (fboundp 'decknix--header-detect-status)
+                                (ignore-errors (decknix--header-detect-status))
+                              "ready")))
+                  (eng (if (fboundp 'decknix--layout-session-engine-badge)
+                           (ignore-errors
+                             (decknix--layout-session-engine-badge
+                              (list (buffer-name b) tags)))
+                         nil)))
+              (push (list :buffer b
+                          :name (buffer-name b)
+                          :code code
+                          :status (or status "ready")
+                          :engine (or eng "v8")
+                          :tags tags)
+                    lanes))))))
+    (sort lanes (lambda (a b)
+                  (string< (or (plist-get a :code) "99")
+                           (or (plist-get b :code) "99"))))))
+
+(defun decknix-coordinator-parent-for (&optional lane-buffer)
+  "Return the parent coordinator buffer for LANE-BUFFER, or nil."
+  (let* ((lbuf (or lane-buffer (current-buffer)))
+         (tags (and (fboundp 'decknix--agent-tags-for-buffer)
+                    (ignore-errors (decknix--agent-tags-for-buffer lbuf))))
+         (code (decknix-coordinator--lane-code-from-tags-or-name tags (buffer-name lbuf))))
+    (when code
+      (let* ((lscope (decknix-coordinator--scope-tags lbuf))
+             (all-bufs (if (fboundp 'agent-shell-buffers)
+                           (agent-shell-buffers)
+                         (buffer-list)))
+             (coords (seq-filter #'decknix-coordinator-buffer-p all-bufs)))
+        (or (seq-find (lambda (c)
+                        (and lscope
+                             (seq-intersection lscope (decknix-coordinator--scope-tags c))))
+                      coords)
+            (car coords))))))
+
+(defun decknix-coordinator--short-buffer-label (buf)
+  "Return short label for BUF without `*Claude: ' wrapper."
+  (let ((n (buffer-name buf)))
+    (replace-regexp-in-string
+     "\\`\\*\\(?:Claude\\|Pi\\|Auggie\\): \\|\\*\\'" "" n)))
+
+(defun decknix-coordinator-header-badge (&optional buffer)
+  "Return a propertized header-line badge for BUFFER when it is a coordinator or coordinated lane."
+  (let ((buf (or buffer (current-buffer))))
+    (cond
+     ((decknix-coordinator-buffer-p buf)
+      (let* ((lanes (decknix-coordinator-lanes-for buf))
+             (summary (decknix-coordinator-engine-summary buf (length lanes))))
+        (propertize (format "👑 COORD [%s]" summary)
+                    'face 'decknix-coordinator-badge-face
+                    'help-echo "Coordinator mode active (C-c s M toggle · C-c s g jump lane · C-c s G tile lanes · C-c s E engine pool · C-c s m message log)")))
+     (t
+      (let* ((tags (and (fboundp 'decknix--agent-tags-for-buffer)
+                        (ignore-errors (decknix--agent-tags-for-buffer buf))))
+             (code (decknix-coordinator--lane-code-from-tags-or-name tags (buffer-name buf)))
+             (parent (and code (decknix-coordinator-parent-for buf))))
+        (when code
+          (propertize
+           (format "⛓ LANE %s%s"
+                   code
+                   (if parent
+                       (format " → %s" (decknix-coordinator--short-buffer-label parent))
+                     ""))
+           'face 'decknix-coordinator-lane-badge-face
+           'help-echo "Coordinated lane (C-c s ^ jump to parent coordinator · C-c s m message log)")))))))
+
+;; ── Interactive Lane Drill-Down & Tiling Commands ────────────────────
+
+;;;###autoload
+(defun decknix-coordinator-jump-to-lane ()
+  "Prompt for a lane belonging to this coordinator (or the parent coordinator) and jump to it."
+  (interactive)
+  (let* ((coord (if (decknix-coordinator-buffer-p (current-buffer))
+                    (current-buffer)
+                  (or (decknix-coordinator-parent-for (current-buffer))
+                      (current-buffer))))
+         (lanes (decknix-coordinator-lanes-for coord)))
+    (unless lanes
+      (user-error "No live lanes found for %s" (buffer-name coord)))
+    (let* ((cands
+            (mapcar
+             (lambda (l)
+               (cons (format "[%s] %-4s %-9s %s"
+                             (plist-get l :code)
+                             (or (plist-get l :engine) "v8")
+                             (or (plist-get l :status) "ready")
+                             (decknix-coordinator--short-buffer-label (plist-get l :buffer)))
+                     (plist-get l :buffer)))
+             lanes))
+           (choice (completing-read
+                    (format "Jump to lane (%s): " (decknix-coordinator--short-buffer-label coord))
+                    (mapcar #'car cands) nil t))
+           (target (cdr (assoc choice cands))))
+      (when (and target (buffer-live-p target))
+        (pop-to-buffer-same-window target)))))
+
+;;;###autoload
+(defun decknix-coordinator-up-to-coordinator ()
+  "Jump from a coordinated lane buffer back to its parent coordinator buffer."
+  (interactive)
+  (if-let* ((parent (decknix-coordinator-parent-for (current-buffer))))
+      (pop-to-buffer-same-window parent)
+    (let ((coords (seq-filter #'decknix-coordinator-buffer-p (buffer-list))))
+      (cond
+       ((= 1 (length coords))
+        (pop-to-buffer-same-window (car coords)))
+       ((> (length coords) 1)
+        (let* ((names (mapcar #'buffer-name coords))
+               (pick (completing-read "Coordinator buffer: " names nil t)))
+          (pop-to-buffer-same-window (get-buffer pick))))
+       (t (user-error "No live coordinator buffer found"))))))
+
+;;;###autoload
+(defun decknix-coordinator-tile-lanes (&optional restore)
+  "Split the current frame to display all live lanes of this coordinator side-by-side.
+When called again while tiled (or with prefix arg RESTORE), restores the single coordinator window."
+  (interactive "P")
+  (let* ((coord (if (decknix-coordinator-buffer-p (current-buffer))
+                    (current-buffer)
+                  (or (decknix-coordinator-parent-for (current-buffer))
+                      (current-buffer))))
+         (lanes (decknix-coordinator-lanes-for coord)))
+    (if (or restore
+            (with-current-buffer coord decknix-coordinator--saved-window-config))
+        (let ((saved (with-current-buffer coord decknix-coordinator--saved-window-config)))
+          (with-current-buffer coord
+            (setq decknix-coordinator--saved-window-config nil))
+          (if (window-configuration-p saved)
+              (set-window-configuration saved)
+            (delete-other-windows)
+            (switch-to-buffer coord))
+          (message "Restored coordinator view"))
+      (unless lanes
+        (user-error "No live lanes to tile for %s" (buffer-name coord)))
+      (with-current-buffer coord
+        (setq decknix-coordinator--saved-window-config (current-window-configuration)))
+      (delete-other-windows)
+      (switch-to-buffer coord)
+      (let* ((shown (seq-take lanes 6))
+             (wins (list (selected-window))))
+        (dolist (lane shown)
+          (let ((new-win (split-window (car (last wins)) nil 'below)))
+            (set-window-buffer new-win (plist-get lane :buffer))
+            (setq wins (append wins (list new-win)))))
+        (balance-windows)
+        (message "Tiled coordinator + %d lane%s (press C-c s G again to restore)"
+                 (length shown) (if (= (length shown) 1) "" "s"))))))
+
+;; ── Coordinator <-> Lane Message Log & Queue Viewer ──────────────────
+
+(defvar-local decknix-coordinator-messages--coord-buffer nil
+  "Coordinator buffer associated with `*Coordinator Messages*'.")
+
+(defvar-local decknix-coordinator-messages--lane-filter nil
+  "Optional lane code filter (e.g. \"05\") in `*Coordinator Messages*'.")
+
+(defun decknix-coordinator--read-json-file (path)
+  "Read JSON file at PATH as an alist, or nil on error."
+  (when (file-readable-p path)
+    (ignore-errors
+      (with-temp-buffer
+        (insert-file-contents path)
+        (json-parse-buffer :object-type 'alist :array-type 'list
+                           :null-object nil :false-object nil)))))
+
+(defun decknix-coordinator-collect-messages (&optional coord-buffer lane-filter max-receipts)
+  "Collect queued and recent dispatch messages for COORD-BUFFER and its lanes.
+Returns `(:queued LIST :history LIST)'."
+  (let* ((cbuf (or coord-buffer (current-buffer)))
+         (lanes (and (buffer-live-p cbuf) (decknix-coordinator-lanes-for cbuf)))
+         (relevant-names
+          (cons (buffer-name cbuf)
+                (mapcar (lambda (l) (plist-get l :name)) lanes)))
+         (dispatch-dir (if (boundp 'decknix-agent-dispatch-dir)
+                           decknix-agent-dispatch-dir
+                         (expand-file-name "decknix/agent-dispatch"
+                                           (or (getenv "XDG_STATE_HOME") "~/.local/state"))))
+         (queued nil)
+         (history nil))
+    ;; 1. In-buffer held compose queues across coordinator + lanes
+    (dolist (b (cons cbuf (mapcar (lambda (l) (plist-get l :buffer)) lanes)))
+      (when (buffer-live-p b)
+        (let ((q (with-current-buffer b
+                   (bound-and-true-p decknix--compose-queued-prompt)))
+              (held (with-current-buffer b
+                      (bound-and-true-p decknix--compose-queue-held))))
+          (when (and (stringp q) (not (string-empty-p (string-trim q))))
+            (push (list :stage (if held "held" "queued")
+                        :target (buffer-name b)
+                        :summary (truncate-string-to-width
+                                  (replace-regexp-in-string "[\n\t]+" " " (string-trim q))
+                                  72 nil nil "…")
+                        :full q)
+                  queued)))))
+    ;; 2. Pending & inflight files in agent-dispatch
+    (dolist (sub '("pending" "inflight"))
+      (let ((dir (expand-file-name sub dispatch-dir)))
+        (when (file-directory-p dir)
+          (dolist (f (directory-files dir t "\\.json\\'"))
+            (when-let* ((data (decknix-coordinator--read-json-file f)))
+              (let ((prompt (or (alist-get 'prompt data) ""))
+                    (from (or (alist-get 'from_name data) (alist-get 'from data) "cli"))
+                    (kind (or (alist-get 'kind data) (alist-get 'when data) "send")))
+                (push (list :stage sub
+                            :from from
+                            :kind kind
+                            :target (or (alist-get 'expect_buffer data)
+                                        (alist-get 'session_id data)
+                                        "?")
+                            :summary (truncate-string-to-width
+                                      (replace-regexp-in-string "[\n\t]+" " " (string-trim prompt))
+                                      72 nil nil "…")
+                            :full prompt)
+                      queued)))))))
+    ;; 3. Recent receipts + answered tails
+    (let ((rdir (expand-file-name "receipts" dispatch-dir)))
+      (when (file-directory-p rdir)
+        (let* ((files (seq-remove
+                       (lambda (f)
+                         (or (string-suffix-p ".answered.json" f)
+                             (string-suffix-p ".spawned.json" f)))
+                       (directory-files rdir t "\\.json\\'")))
+               (sorted (seq-take
+                        (sort files
+                              (lambda (a b)
+                                (time-less-p
+                                 (file-attribute-modification-time (file-attributes b))
+                                 (file-attribute-modification-time (file-attributes a)))))
+                        (or max-receipts 40))))
+          (dolist (f sorted)
+            (when-let* ((rec (decknix-coordinator--read-json-file f)))
+              (let* ((id (alist-get 'id rec))
+                     (target (or (alist-get 'buffer rec)
+                                 (alist-get 'session_id rec)
+                                 "?"))
+                     (ans-file (and id (expand-file-name (concat id ".answered.json") rdir)))
+                     (ans (and ans-file (decknix-coordinator--read-json-file ans-file)))
+                     (tail (and ans (alist-get 'tail ans)))
+                     (at (or (alist-get 'at rec) 0))
+                     (state (if ans "answered" (or (alist-get 'state rec) "?")))
+                     (code (decknix-coordinator--lane-code-from-tags-or-name nil target)))
+                (when (and (or (null relevant-names)
+                               (member target relevant-names)
+                               (string-match-p "lane-\\|coordinator" target))
+                           (or (null lane-filter)
+                               (equal code lane-filter)))
+                  (push (list :id id
+                              :at at
+                              :target target
+                              :code code
+                              :state state
+                              :prompt-len (alist-get 'prompt_len rec)
+                              :tail tail)
+                        history))))))))
+    (list :queued (nreverse queued)
+          :history (nreverse history))))
+
+(defun decknix-coordinator-messages-render (coord-name data &optional lane-filter)
+  "Render `*Coordinator Messages*' buffer text for COORD-NAME and DATA.  Pure."
+  (let ((queued (plist-get data :queued))
+        (history (plist-get data :history)))
+    (concat
+     (propertize (format "Coordinator Message Queue & Log: %s%s\n\n"
+                         coord-name
+                         (if lane-filter (format "  [filter: lane-%s]" lane-filter) ""))
+                 'face '(:weight bold :height 1.05))
+     (propertize "━━ Queued / In-Flight (" 'face '(:inherit font-lock-keyword-face :weight bold))
+     (propertize (number-to-string (length queued)) 'face 'bold)
+     (propertize ")\n" 'face '(:inherit font-lock-keyword-face :weight bold))
+     (if (null queued)
+         "  (no messages queued or in flight)\n\n"
+       (concat
+        (mapconcat
+         (lambda (q)
+           (format "  %-9s %-28s %s\n"
+                   (propertize (format "[%s]" (plist-get q :stage)) 'face 'warning)
+                   (or (plist-get q :target) "?")
+                   (or (plist-get q :summary) "")))
+         queued "")
+        "\n"))
+     (propertize "━━ Recent Dispatches & Replies (" 'face '(:inherit font-lock-keyword-face :weight bold))
+     (propertize (number-to-string (length history)) 'face 'bold)
+     (propertize ")\n" 'face '(:inherit font-lock-keyword-face :weight bold))
+     (if (null history)
+         "  (no matching dispatch receipts)\n"
+       (mapconcat
+        (lambda (h)
+          (let* ((ts (format-time-string "%H:%M:%S" (seconds-to-time (or (plist-get h :at) 0))))
+                 (st (or (plist-get h :state) "?"))
+                 (st-face (pcase st
+                            ("answered" 'success)
+                            ("accepted" 'font-lock-function-name-face)
+                            ((or "rejected" "expired") 'error)
+                            (_ 'shadow)))
+                 (target (replace-regexp-in-string
+                          "\\`\\*\\(?:Claude\\|Pi\\|Auggie\\): \\|\\*\\'" ""
+                          (or (plist-get h :target) "?")))
+                 (tail (string-trim (or (plist-get h :tail) "")))
+                 (first-line (if (string-empty-p tail)
+                                 (format "(%s chars dispatched)" (or (plist-get h :prompt-len) 0))
+                               (truncate-string-to-width
+                                (replace-regexp-in-string "[\n\t]+" " " tail)
+                                68 nil nil "…"))))
+            (propertize
+             (format "  %s  %-10s %-22s %s\n"
+                     (propertize ts 'face 'font-lock-comment-face)
+                     (propertize st 'face st-face)
+                     (propertize target 'face 'bold)
+                     (propertize first-line 'face 'shadow))
+             'decknix-coord-msg h)))
+        history "")))))
+
+(defun decknix-coordinator-messages-refresh ()
+  "Refresh `*Coordinator Messages*' buffer."
+  (interactive)
+  (let* ((cbuf (or decknix-coordinator-messages--coord-buffer (current-buffer)))
+         (filter decknix-coordinator-messages--lane-filter)
+         (data (decknix-coordinator-collect-messages cbuf filter))
+         (inhibit-read-only t)
+         (line (line-number-at-pos)))
+    (erase-buffer)
+    (insert (decknix-coordinator-messages-render
+             (decknix-coordinator--short-buffer-label cbuf)
+             data
+             filter))
+    (goto-char (point-min))
+    (forward-line (1- line))))
+
+(defun decknix-coordinator-messages-filter-lane ()
+  "Toggle or set a lane code filter (e.g. \"05\") in `*Coordinator Messages*'."
+  (interactive)
+  (if decknix-coordinator-messages--lane-filter
+      (progn
+        (setq decknix-coordinator-messages--lane-filter nil)
+        (decknix-coordinator-messages-refresh)
+        (message "Cleared lane filter"))
+    (let ((code (read-string "Filter by lane number (e.g. 05, blank for all): ")))
+      (setq decknix-coordinator-messages--lane-filter
+            (if (string-empty-p (string-trim code))
+                nil
+              (format "%02d" (string-to-number code))))
+      (decknix-coordinator-messages-refresh))))
+
+(defun decknix-coordinator-messages-inspect-at-point ()
+  "Show the full reply tail for the message row at point, or jump to its target buffer."
+  (interactive)
+  (if-let* ((msg (get-text-property (line-beginning-position) 'decknix-coord-msg)))
+      (let ((tail (plist-get msg :tail))
+            (target (plist-get msg :target)))
+        (if (and tail (not (string-empty-p (string-trim tail))))
+            (let ((buf (get-buffer-create "*Coordinator Message Detail*")))
+              (with-current-buffer buf
+                (let ((inhibit-read-only t))
+                  (erase-buffer)
+                  (insert (propertize (format "Target: %s\nState:  %s\n\n"
+                                              target (plist-get msg :state))
+                                      'face 'bold)
+                          tail "\n")
+                  (goto-char (point-min))
+                  (special-mode)))
+              (pop-to-buffer buf))
+          (when-let ((tbuf (get-buffer target)))
+            (pop-to-buffer tbuf))))
+    (user-error "No message row at point")))
+
+(defun decknix-coordinator-messages-jump-target ()
+  "Jump to the target lane buffer for the message row at point."
+  (interactive)
+  (if-let* ((msg (get-text-property (line-beginning-position) 'decknix-coord-msg))
+            (target (plist-get msg :target))
+            (tbuf (get-buffer target)))
+      (pop-to-buffer tbuf)
+    (user-error "Target buffer is not live")))
+
+(defvar decknix-coordinator-messages-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "RET") #'decknix-coordinator-messages-inspect-at-point)
+    (define-key map (kbd "j") #'decknix-coordinator-messages-jump-target)
+    (define-key map (kbd "f") #'decknix-coordinator-messages-filter-lane)
+    (define-key map (kbd "g") #'decknix-coordinator-messages-refresh)
+    (define-key map (kbd "q") #'quit-window)
+    map)
+  "Keymap for `decknix-coordinator-messages-mode'.")
+
+(define-derived-mode decknix-coordinator-messages-mode special-mode "CoordMsgs"
+  "Major mode for viewing coordinator <-> lane message queues and logs.
+\\{decknix-coordinator-messages-mode-map}"
+  (setq truncate-lines t
+        header-line-format
+        " Coordinator Messages   RET inspect reply · j jump to lane · f filter lane · g refresh · q quit")
+  (buffer-disable-undo))
+
+;;;###autoload
+(defun decknix-coordinator-messages ()
+  "Open `*Coordinator Messages*' for the current coordinator (or parent coordinator)."
+  (interactive)
+  (let* ((coord (if (decknix-coordinator-buffer-p (current-buffer))
+                    (current-buffer)
+                  (or (decknix-coordinator-parent-for (current-buffer))
+                      (current-buffer))))
+         (buf (get-buffer-create
+               (format "*Coordinator Messages: %s*"
+                       (decknix-coordinator--short-buffer-label coord)))))
+    (with-current-buffer buf
+      (unless (derived-mode-p 'decknix-coordinator-messages-mode)
+        (decknix-coordinator-messages-mode))
+      (setq decknix-coordinator-messages--coord-buffer coord)
+      (decknix-coordinator-messages-refresh))
+    (pop-to-buffer buf)
+    buf))
+
+;; ── Coordinator Minor Mode Definition ────────────────────────────────
+
+(defvar decknix-coordinator-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "C-c s M") #'decknix-coordinator-mode)
+    (define-key map (kbd "C-c s g") #'decknix-coordinator-jump-to-lane)
+    (define-key map (kbd "C-c s G") #'decknix-coordinator-tile-lanes)
+    (define-key map (kbd "C-c s E") #'decknix-coordinator-engine-configure)
+    (define-key map (kbd "C-c s m") #'decknix-coordinator-messages)
+    (define-key map (kbd "C-c s ^") #'decknix-coordinator-up-to-coordinator)
+    map)
+  "Keymap active when `decknix-coordinator-mode' is enabled.")
+
+;;;###autoload
+(define-minor-mode decknix-coordinator-mode
+  "Toggle Coordinator mode on the current `agent-shell' session buffer.
+When enabled, this session acts as a coordinator in the sidebar and header
+line, with an accompanying `decknix-coordinator-engine-mode' governing its
+engine pool and cylinder cap."
+  :lighter " Coord"
+  :keymap decknix-coordinator-mode-map
+  (if decknix-coordinator-mode
+      (decknix-coordinator-engine-mode 1)
+    (decknix-coordinator-engine-mode -1))
+  (when (fboundp 'decknix--header-update)
+    (ignore-errors (decknix--header-update)))
+  (when (fboundp 'decknix--hub-paint-sidebar)
+    (ignore-errors (decknix--hub-paint-sidebar t))))
+
+(provide 'decknix-agent-coordinator)
+;;; decknix-agent-coordinator.el ends here
