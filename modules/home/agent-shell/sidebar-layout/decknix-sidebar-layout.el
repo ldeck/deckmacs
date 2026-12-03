@@ -1560,20 +1560,34 @@ The reset time is only worth the width when it is what you are waiting on."
 (defun decknix--layout-quota-lines (account now width)
   "Return the rendered lines for ACCOUNT at NOW, each at most WIDTH wide.
 
-The first line is the label, plan and windows, coloured by whether the
-account can take a prompt.  A second, dimmer line carries the note or
-error, since those are the reason an account with room still refuses."
+The first line is the provider icon (or lifecycle shape), label, normalized
+plan and windows, coloured by whether the account can take a prompt.  A
+second, dimmer line carries the note or error."
   (let* ((face (decknix--layout-quota-face account))
-         (glyph (decknix-lifecycle-shape (if (eq face 'error) 'closed 'open)))
-         (left (format " %s  %-7s %s" glyph (alist-get 'label account)
-                       (or (alist-get 'plan account) "")))
-         (right (mapconcat (lambda (w) (decknix--layout-quota-window w now))
-                           (alist-get 'windows account) "  "))
+         (label (or (alist-get 'label account) ""))
+         (glyph (if (and (bound-and-true-p decknix-sidebar-use-nerd-icons)
+                         (fboundp 'deckmacs-token-usage-provider-icon))
+                    (deckmacs-token-usage-provider-icon
+                     label (when (eq face 'error) 'error))
+                  (decknix-lifecycle-shape (if (eq face 'error) 'closed 'open))))
+         (raw-plan (or (alist-get 'plan account) ""))
+         (plan (if (and (bound-and-true-p decknix-sidebar-use-nerd-icons)
+                        (fboundp 'deckmacs-token-usage-normalize-plan))
+                   (deckmacs-token-usage-normalize-plan label raw-plan)
+                 raw-plan))
+         (left (format " %s  %-7s %s" glyph label plan))
+         (win-str (mapconcat (lambda (w) (decknix--layout-quota-window w now))
+                             (alist-get 'windows account) "  "))
+         (right (if (string-empty-p win-str)
+                    (or (alist-get 'synthetic_summary account) "")
+                  win-str))
          (pad (max 1 (- width (string-width left) (string-width right))))
-         (main (propertize (truncate-string-to-width
-                            (concat left (make-string pad ?\s) right) width)
-                           'face face))
+         (main (concat left
+                       (propertize (concat (make-string pad ?\s) right)
+                                   'face face)))
+         (main (truncate-string-to-width main width))
          (detail (or (alist-get 'error account) (alist-get 'note account))))
+    (add-face-text-property (1+ (length glyph)) (length main) face t main)
     (delq nil
           (list main
                 (and detail

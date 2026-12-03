@@ -2430,6 +2430,18 @@ let
     ];
   };
 
+  # Provider Nerd Font icons, multi-agent token usage breakdown (`claude',
+  # `codex', `vertex', `antigravity'), inline sidebar expansion (`TAB' on
+  # Tokens rows), and `*Token Usage*' workbench (`M-x deckmacs-token-usage').
+  deckmacs-token-usage-el = mkEmacsTestedPackage {
+    pname = "deckmacs-token-usage";
+    src = ./agent-shell/token-usage;
+    packageRequires = [ ];
+    testFiles = [
+      "deckmacs-token-usage-test.el"
+    ];
+  };
+
   # Remembers which PR a branch had, so a merged worktree stops rendering
   # as `wip' with its number thrown away.  `wip' is meant to mean "not yet
   # promoted to a PR"; it also meant "PR merged", because a placeholder row
@@ -3919,6 +3931,7 @@ in
           decknix-hub-pr-memory-el
           decknix-task-lineage-el
           deckmacs-agent-coordinator-el
+          deckmacs-token-usage-el
           decknix-hub-wt-stale-el
           decknix-agent-welcome-el
           decknix-agent-turn-signals-el
@@ -4638,6 +4651,7 @@ in
         ;; Coordinator & Engine-Pool modes, lane drill-down/tiling, and
         ;; message queue/log viewer.
         (require 'deckmacs-agent-coordinator nil t)
+        (require 'deckmacs-token-usage nil t)
         ;; The URLs a session is handling: `C-c s O' / `U' / `<' / `>' in
         ;; every agent-shell buffer (bound with the rest of the local
         ;; `C-c s' map below), and `decknix-review-session-mode' switched on

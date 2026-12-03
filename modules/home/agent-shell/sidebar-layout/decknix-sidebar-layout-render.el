@@ -2551,13 +2551,18 @@ returned so healthy monitors add no sidebar rows."
     (nreverse out)))
 
 (defun decknix--layout-render-tokens (line-num width)
-  "Render the Tokens section: model quotas and any failing hub monitors.
-Returns LINE-NUM.  Reads what the hub daemon last wrote, so painting it
-costs no network; an absent file renders nothing rather than a guess."
-  (let ((accounts (and (boundp 'decknix--hub-token-quotas)
-                       (alist-get 'accounts decknix--hub-token-quotas)))
-        (failing (and (boundp 'decknix--hub-meta)
-                      (decknix--layout-failing-hub-adapters decknix--hub-meta))))
+  "Render the Tokens section: model quotas, breakdown sub-rows, and failing hub monitors.
+Returns LINE-NUM.  Reads what the hub daemon last wrote plus cached JSONL
+breakdown (`deckmacs-token-usage'), so painting it costs no network."
+  (let* ((raw-accounts (and (boundp 'decknix--hub-token-quotas)
+                            (alist-get 'accounts decknix--hub-token-quotas)))
+         (accounts (if (and raw-accounts
+                            (bound-and-true-p decknix-sidebar-use-nerd-icons)
+                            (fboundp 'deckmacs-token-usage-augment-accounts))
+                       (deckmacs-token-usage-augment-accounts raw-accounts)
+                     raw-accounts))
+         (failing (and (boundp 'decknix--hub-meta)
+                       (decknix--layout-failing-hub-adapters decknix--hub-meta))))
     (when (or accounts failing)
       (insert "\n")
       (setq line-num (1+ line-num))
@@ -2572,7 +2577,10 @@ costs no network; an absent file renders nothing rather than a guess."
         (setq line-num (1+ line-num)))
       (let ((now (current-time)))
         (dolist (account accounts)
-          (let* ((lines (decknix--layout-quota-lines account now width))
+          (let* ((label (or (alist-get 'label account) ""))
+                 (ekey (concat "quota:" label))
+                 (expanded (decknix--layout-expanded-p ekey))
+                 (lines (decknix--layout-quota-lines account now width))
                  (worst (decknix--layout-quota-worst account))
                  (has-err (alist-get 'error account))
                  (note (alist-get 'note account)))
@@ -2582,14 +2590,26 @@ costs no network; an absent file renders nothing rather than a guess."
                      note
                      (car lines))
                 (let ((main (copy-sequence (car lines))))
-                  (put-text-property 0 (length main) 'face 'success main)
+                  (put-text-property (min 3 (length main)) (length main) 'face 'success main)
                   (insert (propertize main
                                       'decknix-layout-quota account
-                                      'help-echo note)
+                                      'decknix-layout-expand-key ekey
+                                      'help-echo (concat note "\nRET or TAB to expand token usage breakdown; M-x deckmacs-token-usage for full view"))
                           "\n")
                   (setq line-num (1+ line-num)))
               (dolist (line lines)
-                (insert (propertize line 'decknix-layout-quota account) "\n")
+                (insert (propertize line
+                                    'decknix-layout-quota account
+                                    'decknix-layout-expand-key ekey
+                                    'help-echo "RET or TAB to expand token usage breakdown; M-x deckmacs-token-usage for full view")
+                        "\n")
+                (setq line-num (1+ line-num))))
+            (when (and expanded (fboundp 'deckmacs-token-usage-sidebar-subrows))
+              (dolist (sub (deckmacs-token-usage-sidebar-subrows label width))
+                (insert (propertize sub
+                                    'decknix-layout-quota account
+                                    'decknix-layout-expand-key ekey)
+                        "\n")
                 (setq line-num (1+ line-num)))))))
       (dolist (pair failing)
         (let ((line (truncate-string-to-width
