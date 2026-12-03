@@ -242,8 +242,9 @@ See `decknix-agent-dispatch-spawn-busy-check-above'."
   :type 'integer
   :group 'decknix-agent-dispatch)
 
-(defcustom decknix-agent-dispatch-retire-protected-tags '("coordinator")
-  "Session tags that make a session impossible to retire by request."
+(defcustom decknix-agent-dispatch-retire-protected-tags
+  '("coordinator" "shipper" "shepherd" "verifier" "researcher")
+  "Session tags that make a session impossible to retire by request or overflow reaper."
   :type '(repeat string)
   :group 'decknix-agent-dispatch)
 
