@@ -243,17 +243,14 @@ distinguishes a conflict from a failing build."
    (t "")))
 
 (defun decknix--hub-pr-merge-approved-p (item)
-  "Return non-nil when ITEM\='s approval satisfies CODEOWNERS and enables merging.
+  "Return non-nil when ITEM is approved by a reviewer with approval power.
 
 False when someone approved (`approvers\=' non-empty) while GitHub still keeps
-`review_decision\=' at `\"REVIEW_REQUIRED\"' or `merge_state\=' at `\"BLOCKED\"'
-\(for example an approver outside the required CODEOWNERS team), or when
-unresolved human threads still block merging."
+`review_decision\=' at `\"REVIEW_REQUIRED\"' (meaning the approver is not in
+the required CODEOWNERS team or does not satisfy the required review count)."
   (and (decknix--hub-pr-approved-p item)
        (not (decknix--hub-review-blocked-p item))
-       (not (equal (alist-get 'review_decision item) "REVIEW_REQUIRED"))
-       (not (equal (alist-get 'merge_state item) "BLOCKED"))
-       (not (decknix--hub-pr-blocked-by-threads-p item))))
+       (not (equal (alist-get 'review_decision item) "REVIEW_REQUIRED"))))
 
 (defun decknix--hub-approved-icon (item)
   "Return a tick when ITEM is approved and not blocked by CHANGES_REQUESTED.

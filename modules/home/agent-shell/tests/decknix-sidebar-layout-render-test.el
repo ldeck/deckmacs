@@ -1359,6 +1359,15 @@ hides one silently; Reviews and WIP list only the board's sessions."
                             (human_unresolved . 0)
                             (bot_unresolved . 0)
                             (human_said_something . nil)))
+         (approved-with-nit '((state . "OPEN")
+                              (ci . ((status . "pass")))
+                              (review_decision . "")
+                              (approvers . ("jonathan-lo"))
+                              (needs_reply . t)
+                              (unresolved_total . 1)
+                              (human_unresolved . 1)
+                              (bot_unresolved . 0)
+                              (human_said_something . nil)))
          (unres-raw '((state . "OPEN")
                       (ci . ((status . "pass")))
                       (review_decision . "REVIEW_REQUIRED")
@@ -1369,6 +1378,10 @@ hides one silently; Reviews and WIP list only the board's sessions."
                       (human_said_something . nil))))
     (should (equal "●✓" (substring-no-properties
                          (decknix--layout-compact-pr-glyph approved-raw nil))))
+    (let ((g (decknix--layout-compact-pr-glyph approved-with-nit nil)))
+      (should (equal "●✓↩" (substring-no-properties g)))
+      (should (eq 'success (get-text-property 1 'face g)))
+      (should (eq 'warning (get-text-property 2 'face g))))
     (should (equal "● " (substring-no-properties
                          (decknix--layout-compact-pr-glyph settled-bot-raw nil))))
     (should (equal "●↩" (substring-no-properties

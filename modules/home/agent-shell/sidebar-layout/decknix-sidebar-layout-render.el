@@ -2083,16 +2083,23 @@ reviews and settled bot summaries."
           (and needs-reply (not bot-only))))))
 
 (defun decknix--layout-compact-pr-glyph (raw merged)
-  "Return a 2-column status glyph for RAW PR (MERGED non-nil when merged).
-Approval (`✓') outranks `needs_reply' (`↩') because an approval review itself
-sets `needs_reply' to t on GitHub."
+  "Return compact status glyph for RAW PR (MERGED non-nil when merged).
+Shows green `✓' when approved with power, yellow `✓' when approved without
+satisfying CODEOWNERS (`REVIEW_REQUIRED'), and appends `↩' when an open
+approved PR also carries unresolved review threads (such as a `nit')."
   (let* ((pri (decknix--hub-primary-status-icon raw 'wip))
+         (approved-icon (decknix--hub-approved-icon raw))
+         (unres (or (alist-get 'unresolved_total raw)
+                    (decknix--hub-pr-unresolved raw)
+                    0))
          (mod (cond ((not (string-empty-p (decknix--hub-conflict-icon raw)))
                      (decknix--hub-conflict-icon raw))
                     ((not (string-empty-p (decknix--hub-changes-icon raw)))
                      (decknix--hub-changes-icon raw))
-                    ((not (string-empty-p (decknix--hub-approved-icon raw)))
-                     (decknix--hub-approved-icon raw))
+                    ((not (string-empty-p approved-icon))
+                     (if (and (not merged) (> unres 0))
+                         (concat approved-icon (decknix--hub-icon "↩" 'warning))
+                       approved-icon))
                     ((and (not merged)
                           (decknix--layout-compact-pr-needs-reply-p raw))
                      (decknix--hub-icon "↩" 'warning))
