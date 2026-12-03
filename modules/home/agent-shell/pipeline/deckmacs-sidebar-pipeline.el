@@ -56,6 +56,11 @@
   :type 'integer
   :group 'deckmacs-sidebar-pipeline)
 
+(defcustom deckmacs-sidebar-pipeline-max-done-items 5
+  "Maximum number of `done' items shown inline before collapsing the remainder."
+  :type 'integer
+  :group 'deckmacs-sidebar-pipeline)
+
 (defcustom deckmacs-sidebar-pipeline-nudge-template
   "[pipeline nudge] %s (%s) has been in stage `%s` for %s (%s). Please re-check live state and proceed or report what is blocking."
   "Format string `(KEY REPO#NUM STAGE AGE NEXT-ACTION)' for `deckmacs-sidebar-pipeline-nudge-lane'."
@@ -203,7 +208,7 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
     (let* ((chips
             (mapcar
              (lambda (l)
-               (let* ((tag (replace-regexp-in-string "\\`lane-" "" (or (alist-get 'tag l) "?")))
+               (let* ((raw-tag (replace-regexp-in-string "\\`lane-" "" (or (alist-get 'tag l) "?")))
                       (raw-role (or (alist-get 'role l) "builder"))
                       (role (pcase raw-role
                               ("builder"     "bldr")
@@ -213,6 +218,9 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
                               ("researcher"  "rsch")
                               ("coordinator" "coord")
                               (_ (substring raw-role 0 (min 4 (length raw-role))))))
+                      (label (if (equal raw-tag raw-role)
+                                 role
+                               (format "%s:%s" raw-tag role)))
                       (state (or (alist-get 'state l) "idle"))
                       (q (or (alist-get 'queued l) 0))
                       (sglyph (pcase state
@@ -225,7 +233,7 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
                                ("asking"  'warning)
                                ((or "killed" "dead" "netfail") 'error)
                                (_ 'success))))
-                 (concat (propertize (format "%s:%s" tag role) 'face 'font-lock-comment-face)
+                 (concat (propertize label 'face 'font-lock-comment-face)
                          (propertize sglyph 'face sface)
                          (if (> q 0) (propertize (format "(+%d)" q) 'face 'warning) ""))))
              lanes))
@@ -299,17 +307,27 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
       (unless collapsed
         (when lanes-line
           (push (concat lanes-line "\n") body-lines))
-        (dolist (item items)
-          (dolist (line (deckmacs-sidebar-pipeline-format-item-row item now width))
-            (push (concat (propertize line
-                                      'deckmacs-pipeline-item item
-                                      'decknix-hub-url (alist-get 'url (alist-get 'links item))
-                                      'help-echo (format "%s\nstage: %s (%s)\nnext: %s\nRET jump · o browse · i history · n nudge · p toggle rule"
-                                                         (or (alist-get 'title item) "")
-                                                         (or (alist-get 'stage item) "")
-                                                         (or (alist-get 'last_event item) "")
-                                                         (or (alist-get 'next_action item) "")))
-                          "\n")
+        (let ((done-seen 0)
+              (done-hidden 0))
+          (dolist (item items)
+            (let ((is-done (equal (alist-get 'stage item) "done")))
+              (if (and is-done (>= done-seen deckmacs-sidebar-pipeline-max-done-items))
+                  (setq done-hidden (1+ done-hidden))
+                (when is-done (setq done-seen (1+ done-seen)))
+                (dolist (line (deckmacs-sidebar-pipeline-format-item-row item now width))
+                  (push (concat (propertize line
+                                            'deckmacs-pipeline-item item
+                                            'decknix-hub-url (alist-get 'url (alist-get 'links item))
+                                            'help-echo (format "%s\nstage: %s (%s)\nnext: %s\nRET jump · o browse · i history · n nudge · p toggle rule"
+                                                               (or (alist-get 'title item) "")
+                                                               (or (alist-get 'stage item) "")
+                                                               (or (alist-get 'last_event item) "")
+                                                               (or (alist-get 'next_action item) "")))
+                                "\n")
+                        body-lines)))))
+          (when (> done-hidden 0)
+            (push (propertize (format "    … +%d more done (24h)\n" done-hidden)
+                              'face 'font-lock-comment-face)
                   body-lines))))
       (concat hdr-line (string-join (nreverse body-lines) ""))))))
 
