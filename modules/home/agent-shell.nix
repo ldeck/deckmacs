@@ -2442,6 +2442,18 @@ let
     ];
   };
 
+  # Sidebar `Pipeline' section over `~/.config/decknix/hub/pipeline.json'
+  # written by `decknix router tick' (8 stages, transition trails, 60s flash,
+  # stuck markers, lane utilisation strip, and row actions).
+  deckmacs-sidebar-pipeline-el = mkEmacsTestedPackage {
+    pname = "deckmacs-sidebar-pipeline";
+    src = ./agent-shell/pipeline;
+    packageRequires = [ ];
+    testFiles = [
+      "deckmacs-sidebar-pipeline-test.el"
+    ];
+  };
+
   # Remembers which PR a branch had, so a merged worktree stops rendering
   # as `wip' with its number thrown away.  `wip' is meant to mean "not yet
   # promoted to a PR"; it also meant "PR merged", because a placeholder row
@@ -3932,6 +3944,7 @@ in
           decknix-task-lineage-el
           deckmacs-agent-coordinator-el
           deckmacs-token-usage-el
+          deckmacs-sidebar-pipeline-el
           decknix-hub-wt-stale-el
           decknix-agent-welcome-el
           decknix-agent-turn-signals-el
@@ -4652,6 +4665,7 @@ in
         ;; message queue/log viewer.
         (require 'deckmacs-agent-coordinator nil t)
         (require 'deckmacs-token-usage nil t)
+        (require 'deckmacs-sidebar-pipeline nil t)
         ;; The URLs a session is handling: `C-c s O' / `U' / `<' / `>' in
         ;; every agent-shell buffer (bound with the rest of the local
         ;; `C-c s' map below), and `decknix-review-session-mode' switched on

@@ -570,7 +570,8 @@ reader looking at a blocked session did not want."
     decknix-layout-expand-key decknix-layout-subagent decknix-layout-worktree
     decknix-layout-claim decknix-layout-orphan-prune decknix-previous-session
     decknix-sidebar-saved-session decknix-repo-sync-problem
-    decknix-repo-sync-collapsed decknix-layout-lane-pills)
+    decknix-repo-sync-collapsed decknix-layout-lane-pills
+    deckmacs-pipeline-item)
   "Row properties that give RET something to do.
 `n' and `p' stop only on rows carrying one, so headers, blank lines and
 counted tails are skipped.")
@@ -2023,7 +2024,15 @@ lists its blocked sessions."
           (goto-char end)
           (setq line-num (+ line-num body-lines))
           (set-marker top nil)
-          (set-marker end nil)))))
+          (set-marker end nil))))
+    (when (fboundp 'deckmacs-sidebar-pipeline-read-feed)
+      (when-let* ((pfeed (deckmacs-sidebar-pipeline-read-feed)))
+        (let* ((collapsed (decknix--layout-expanded-p "section:pipeline"))
+               (ptxt (deckmacs-sidebar-pipeline-render-section
+                      pfeed (float-time) width collapsed)))
+          (unless (string-empty-p ptxt)
+            (insert "\n" ptxt)
+            (setq line-num (+ line-num 1 (length (split-string ptxt "\n" t)))))))))
   line-num)
 
 (defun decknix--layout-count-guesses (start end)
