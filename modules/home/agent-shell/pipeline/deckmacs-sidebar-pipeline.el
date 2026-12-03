@@ -152,7 +152,7 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
 (defun deckmacs-sidebar-pipeline-header (feed now)
   "Return `(HEADER-TEXT . STALE-P)' for FEED at epoch NOW.  Pure."
   (let* ((updated (deckmacs-sidebar-pipeline--iso-epoch (alist-get 'updated feed)))
-         (interval (or (alist-get 'interval_secs feed) 60))
+         (interval (or (alist-get 'interval_secs feed) 120))
          (age (and updated (max 0 (- now updated))))
          (stale (or (null age) (> age (* 2 interval))))
          (items (alist-get 'items feed))
@@ -395,7 +395,7 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
           "Toggle router rule: "
           '("pr.merge_ready" "pr.approved_with_comments" "pr.ci_red"
             "pr.changes_requested" "pr.approval_dismissed"
-            "kargo.stage_failed" "kargo.prd_ready"
+            "kargo.dev_stg_reverify" "kargo.stage_failed" "kargo.prd_ready"
             "lane.blocked_turn" "lane.dead_with_work")
           nil t)))
   (let* ((path (or config-file deckmacs-sidebar-pipeline-router-config-file))
