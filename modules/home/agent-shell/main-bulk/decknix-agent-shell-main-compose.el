@@ -401,6 +401,32 @@ submitting whenever idle, rather than stalling on an unknown."
   (and (fboundp 'decknix--header-detect-status)
        (ignore-errors (decknix--header-detect-status))))
 
+(defun decknix--compose-target-busy-p (&optional target)
+  "Return non-nil when TARGET (default `current-buffer') is busy or working.
+Checks both `shell-maker--busy' and `decknix--header-detect-status' /
+`agent-shell-workspace--buffer-status', because ACP sessions (Claude, Pi)
+can be actively `\"working\"' (with `comint-last-prompt' nil) while
+`shell-maker--busy' is nil."
+  (let ((buf (or target (current-buffer))))
+    (and (buffer-live-p buf)
+         (with-current-buffer buf
+           (or (bound-and-true-p shell-maker--busy)
+               (let ((st (cond
+                          ((fboundp 'decknix--header-detect-status)
+                           (ignore-errors (decknix--header-detect-status)))
+                          ((fboundp 'agent-shell-workspace--buffer-status)
+                           (ignore-errors (agent-shell-workspace--buffer-status buf))))))
+                 (and (member st '("working" "waiting" "initializing")) t)))))))
+
+(defun decknix--compose-ensure-prompt (&optional target)
+  "Ensure TARGET (default `current-buffer') has a live `comint-last-prompt' before submitting."
+  (let ((buf (or target (current-buffer))))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (when (and (null comint-last-prompt)
+                   (fboundp 'decknix--agent-resume-ensure-live-prompt))
+          (ignore-errors (decknix--agent-resume-ensure-live-prompt buf)))))))
+
 (defun decknix--compose-queue-cancel-timer ()
   "Stop this buffer's queue poller."
   (when decknix--compose-queue-timer
@@ -417,7 +443,7 @@ cancel/submit/wait/hold decision is pinned by
          (action (decknix--compose-queue-action
                   decknix--compose-queued-prompt
                   (buffer-live-p buf)
-                  (bound-and-true-p shell-maker--busy)
+                  (decknix--compose-target-busy-p buf)
                   (and proc (process-live-p proc))
                   (unless decknix--compose-queue-release
                     (decknix--compose-queue-status)))))
@@ -442,6 +468,7 @@ cancel/submit/wait/hold decision is pinned by
          ;; cancelled on every submit, which with a list would strand the
          ;; tail unsent.
          (unless rest (decknix--compose-queue-cancel-timer))
+         (decknix--compose-ensure-prompt buf)
          (goto-char (point-max))
          (shell-maker-submit :input input)
          (message "Queued prompt submitted%s"
@@ -665,7 +692,7 @@ staying off."
     (cond
      ((null (decknix--compose-queue-normalise decknix--compose-queued-prompt))
       (message "Nothing queued"))
-     ((bound-and-true-p shell-maker--busy)
+     ((decknix--compose-target-busy-p)
       (when (yes-or-no-p "Agent is busy.  Interrupt and send the queue? ")
         (setq decknix--compose-queue-release t)
         (when (fboundp 'agent-shell-interrupt)
@@ -693,10 +720,10 @@ noisy, hence a return value rather than a signal."
   (let* ((live (buffer-live-p target))
          (proc (and live (get-buffer-process target)))
          (proc-live (and proc (process-live-p proc)))
-         (busy (and live (with-current-buffer target
-                           (bound-and-true-p shell-maker--busy)))))
+         (busy (and live (decknix--compose-target-busy-p target))))
     (when (decknix--compose-submit-ok-p live proc-live busy)
       (with-current-buffer target
+        (decknix--compose-ensure-prompt target)
         (goto-char (point-max))
         (shell-maker-submit :input input))
       t)))
@@ -740,13 +767,13 @@ may consume the compose buffer; `stranded' means keep it."
   (let* ((live (buffer-live-p target))
          (proc (and live (get-buffer-process target)))
          (proc-live (and proc (process-live-p proc)))
-         (busy (and live (with-current-buffer target
-                           (bound-and-true-p shell-maker--busy))))
+         (busy (and live (decknix--compose-target-busy-p target)))
          (outcome (decknix--compose-after-interrupt-outcome
                    live proc-live busy)))
     (pcase outcome
       ('submit
        (with-current-buffer target
+         (decknix--compose-ensure-prompt target)
          (goto-char (point-max))
          (shell-maker-submit :input input)))
       ('queue
@@ -815,9 +842,7 @@ interrupt."
       ;; submit/queue, so a broken send (or a cancelled busy prompt) can
       ;; never lose what the user typed.
       (decknix--compose-stash-input input)
-      (let* ((busy-p (and (buffer-live-p target)
-                          (with-current-buffer target
-                            (bound-and-true-p shell-maker--busy))))
+      (let* ((busy-p (decknix--compose-target-busy-p target))
              (action (decknix--compose-busy-action busy-p)))
         (pcase action
           ('cancel
@@ -877,6 +902,7 @@ interrupt."
              (when rest
                (decknix--compose-enqueue-prompt target rest 'append))
              (with-current-buffer target
+               (decknix--compose-ensure-prompt target)
                (goto-char (point-max))
                (shell-maker-submit :input head))
              (when rest
@@ -889,9 +915,7 @@ After interrupting, you can compose your message and submit with
 \\[decknix-agent-compose-submit] without the busy prompt."
   (interactive)
   (let ((target decknix--compose-target-buffer))
-    (if (and (buffer-live-p target)
-             (with-current-buffer target
-               (bound-and-true-p shell-maker--busy)))
+    (if (decknix--compose-target-busy-p target)
         (progn
           (with-current-buffer target
             (when (fboundp 'agent-shell-interrupt)
