@@ -138,6 +138,54 @@
                       (expand-file-name "~/Applications/Home Manager Apps/Chromium.app/Contents/MacOS/Chromium")
                       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))))
 
+(defvar decknix-pr-review-view--mermaid-inflight (make-hash-table :test 'equal)
+  "Hashes of Mermaid diagrams currently rendering asynchronously via `mmdc'.")
+
+(defun decknix-pr-review-view--mermaid-png (source &optional buf)
+  "Return cached 2x PNG path for Mermaid SOURCE, or schedule async `mmdc' render for BUF.
+Uses PNG rather than SVG for Emacs buffers because Mermaid v11 emits node and
+edge labels inside XHTML `<foreignObject>' tags, which Emacs's `librsvg'
+ignores (rendering blank boxes with no text).  Never blocks the Emacs main
+thread: if the PNG is not yet cached, spawns `mmdc' via `make-process' and
+repaints BUF on completion."
+  (when (and (stringp source) (not (string-empty-p (string-trim source))))
+    (let* ((hash (substring (secure-hash 'sha256 source) 0 16))
+           (dir (expand-file-name "~/.cache/decknix/pr-diagrams"))
+           (in-file (expand-file-name (concat hash ".mmd") dir))
+           (out-png (expand-file-name (concat hash ".png") dir))
+           (target-buf (or buf (current-buffer))))
+      (cond
+       ((file-readable-p out-png)
+        out-png)
+       ((and (not (gethash hash decknix-pr-review-view--mermaid-inflight))
+             (executable-find "mmdc"))
+        (puthash hash t decknix-pr-review-view--mermaid-inflight)
+        (ignore-errors
+          (make-directory dir t)
+          (with-temp-file in-file (insert source "\n"))
+          (let* ((chrome (decknix-pr-review-view--chromium-executable))
+                 (process-environment
+                  (if (and chrome (not (getenv "PUPPETEER_EXECUTABLE_PATH")))
+                      (cons (concat "PUPPETEER_EXECUTABLE_PATH=" chrome) process-environment)
+                    process-environment)))
+            (make-process
+             :name (concat "mmdc-png-" hash)
+             :buffer nil
+             :command (list "mmdc" "-i" in-file "-o" out-png "-s" "2" "-b" "white")
+             :noquery t
+             :sentinel
+             (lambda (proc _ev)
+               (unless (process-live-p proc)
+                 (remhash hash decknix-pr-review-view--mermaid-inflight)
+                 (when (and (eql 0 (process-exit-status proc))
+                            (file-readable-p out-png)
+                            (buffer-live-p target-buf))
+                   (with-current-buffer target-buf
+                     (when (derived-mode-p 'decknix-pr-review-view-mode)
+                       (decknix-pr-review-view--paint)))))))))
+        nil)
+       (t nil)))))
+
 (defun decknix-pr-review-view--mermaid-svg (source)
   "Render Mermaid SOURCE string to an SVG file path (cached by SHA-256), or nil."
   (when (and (stringp source) (not (string-empty-p (string-trim source)))
@@ -197,12 +245,12 @@
                    (if (and (equal (downcase (or fence-lang "")) "mermaid")
                             (display-graphic-p)
                             (fboundp 'image-type-available-p)
-                            (image-type-available-p 'svg))
-                       (let ((svg (decknix-pr-review-view--mermaid-svg code)))
-                         (if svg
+                            (image-type-available-p 'png))
+                       (let ((png (decknix-pr-review-view--mermaid-png code)))
+                         (if png
                              (push (concat "  "
                                            (propertize "[mermaid diagram]"
-                                                       'display (create-image svg 'svg nil :max-width 680)))
+                                                       'display (create-image png 'png nil :max-width 680)))
                                    out)
                            (push (propertize (decknix-pr-review-view--indent code "    │ ")
                                              'face 'font-lock-doc-face)
