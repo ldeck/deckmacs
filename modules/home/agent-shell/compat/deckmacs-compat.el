@@ -5,7 +5,7 @@
 ;; symbols during the two-release compatibility window (Spec Decision 8).
 
 (defconst deckmacs-compat-summary
-  '(:functions 1057 :variables 516 :faces 23 :features 194)
+  '(:functions 1066 :variables 517 :faces 23 :features 194)
   "Counts of public symbols bridged between `deckmacs-*' and `decknix-*'.")
 
 ;; == Function and macro aliases ==
@@ -571,6 +571,11 @@
 (defalias 'deckmacs-plan-review-render-diagrams #'decknix-plan-review-render-diagrams)
 (defalias 'deckmacs-plan-review-step-counts #'decknix-plan-review-step-counts)
 (defalias 'deckmacs-plan-review-submit #'decknix-plan-review-submit)
+(defalias 'deckmacs-pr-review-diff-add-comment-at-point #'decknix-pr-review-diff-add-comment-at-point)
+(defalias 'deckmacs-pr-review-diff-cycle-verdict #'decknix-pr-review-diff-cycle-verdict)
+(defalias 'deckmacs-pr-review-diff-location-at-point #'decknix-pr-review-diff-location-at-point)
+(defalias 'deckmacs-pr-review-diff-submit #'decknix-pr-review-diff-submit)
+(defalias 'deckmacs-pr-review-diff-visit-source #'decknix-pr-review-diff-visit-source)
 (defalias 'deckmacs-pr-review-view-add-inline-comment #'decknix-pr-review-view-add-inline-comment)
 (defalias 'deckmacs-pr-review-view-browse #'decknix-pr-review-view-browse)
 (defalias 'deckmacs-pr-review-view-cancel #'decknix-pr-review-view-cancel)
@@ -580,9 +585,11 @@
 (defalias 'deckmacs-pr-review-view-delete-inline-comment #'decknix-pr-review-view-delete-inline-comment)
 (defalias 'deckmacs-pr-review-view-edit-at-point #'decknix-pr-review-view-edit-at-point)
 (defalias 'deckmacs-pr-review-view-fetch-threads #'decknix-pr-review-view-fetch-threads)
+(defalias 'deckmacs-pr-review-view-file-line-at-point #'decknix-pr-review-view-file-line-at-point)
 (defalias 'deckmacs-pr-review-view-next-thread #'decknix-pr-review-view-next-thread)
 (defalias 'deckmacs-pr-review-view-open #'decknix-pr-review-view-open)
 (defalias 'deckmacs-pr-review-view-open-canvas #'decknix-pr-review-view-open-canvas)
+(defalias 'deckmacs-pr-review-view-open-diff #'decknix-pr-review-view-open-diff)
 (defalias 'deckmacs-pr-review-view-open-thread #'decknix-pr-review-view-open-thread)
 (defalias 'deckmacs-pr-review-view-prev-thread #'decknix-pr-review-view-prev-thread)
 (defalias 'deckmacs-pr-review-view-read-plan #'decknix-pr-review-view-read-plan)
@@ -598,6 +605,8 @@
 (defalias 'deckmacs-pr-review-view-state-dir #'decknix-pr-review-view-state-dir)
 (defalias 'deckmacs-pr-review-view-submit #'decknix-pr-review-view-submit)
 (defalias 'deckmacs-pr-review-view-thread-url #'decknix-pr-review-view-thread-url)
+(defalias 'deckmacs-pr-review-view-visit-file-at-point #'decknix-pr-review-view-visit-file-at-point)
+(defalias 'deckmacs-pr-review-view-worktree-dir #'decknix-pr-review-view-worktree-dir)
 (defalias 'deckmacs-pr-review-view-write-plan #'decknix-pr-review-view-write-plan)
 (defalias 'deckmacs-priority #'decknix-priority)
 (defalias 'deckmacs-priority-age-seconds #'decknix-priority-age-seconds)
@@ -1375,6 +1384,7 @@
 (condition-case nil (defvaralias 'deckmacs-plan-review-runner-function 'decknix-plan-review-runner-function) (error nil))
 (condition-case nil (defvaralias 'deckmacs-plan-review-send-function 'decknix-plan-review-send-function) (error nil))
 (condition-case nil (defvaralias 'deckmacs-plan-review-verdicts 'decknix-plan-review-verdicts) (error nil))
+(condition-case nil (defvaralias 'deckmacs-pr-review-diff-minor-mode-map 'decknix-pr-review-diff-minor-mode-map) (error nil))
 (condition-case nil (defvaralias 'deckmacs-pr-review-view-execute-command 'decknix-pr-review-view-execute-command) (error nil))
 (condition-case nil (defvaralias 'deckmacs-pr-review-view-gh-function 'decknix-pr-review-view-gh-function) (error nil))
 (condition-case nil (defvaralias 'deckmacs-pr-review-view-mode-map 'decknix-pr-review-view-mode-map) (error nil))

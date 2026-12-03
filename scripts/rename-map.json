@@ -1,7 +1,7 @@
 {
   "summary": {
-    "functions": 1057,
-    "variables": 516,
+    "functions": 1066,
+    "variables": 517,
     "faces": 23,
     "features": 194
   },
@@ -3941,6 +3941,41 @@
       "file": "modules/home/agent-shell/plan-review/decknix-plan-review.el"
     },
     {
+      "old": "decknix-pr-review-diff-add-comment-at-point",
+      "new": "deckmacs-pr-review-diff-add-comment-at-point",
+      "kind": "defun",
+      "category": "emacs",
+      "file": "modules/home/agent-shell/review-threads/decknix-pr-review-view.el"
+    },
+    {
+      "old": "decknix-pr-review-diff-cycle-verdict",
+      "new": "deckmacs-pr-review-diff-cycle-verdict",
+      "kind": "defun",
+      "category": "emacs",
+      "file": "modules/home/agent-shell/review-threads/decknix-pr-review-view.el"
+    },
+    {
+      "old": "decknix-pr-review-diff-location-at-point",
+      "new": "deckmacs-pr-review-diff-location-at-point",
+      "kind": "defun",
+      "category": "emacs",
+      "file": "modules/home/agent-shell/review-threads/decknix-pr-review-view.el"
+    },
+    {
+      "old": "decknix-pr-review-diff-submit",
+      "new": "deckmacs-pr-review-diff-submit",
+      "kind": "defun",
+      "category": "emacs",
+      "file": "modules/home/agent-shell/review-threads/decknix-pr-review-view.el"
+    },
+    {
+      "old": "decknix-pr-review-diff-visit-source",
+      "new": "deckmacs-pr-review-diff-visit-source",
+      "kind": "defun",
+      "category": "emacs",
+      "file": "modules/home/agent-shell/review-threads/decknix-pr-review-view.el"
+    },
+    {
       "old": "decknix-pr-review-view-add-inline-comment",
       "new": "deckmacs-pr-review-view-add-inline-comment",
       "kind": "defun",
@@ -4004,6 +4039,13 @@
       "file": "modules/home/agent-shell/review-threads/decknix-pr-review-view.el"
     },
     {
+      "old": "decknix-pr-review-view-file-line-at-point",
+      "new": "deckmacs-pr-review-view-file-line-at-point",
+      "kind": "defun",
+      "category": "emacs",
+      "file": "modules/home/agent-shell/review-threads/decknix-pr-review-view.el"
+    },
+    {
       "old": "decknix-pr-review-view-next-thread",
       "new": "deckmacs-pr-review-view-next-thread",
       "kind": "defun",
@@ -4020,6 +4062,13 @@
     {
       "old": "decknix-pr-review-view-open-canvas",
       "new": "deckmacs-pr-review-view-open-canvas",
+      "kind": "defun",
+      "category": "emacs",
+      "file": "modules/home/agent-shell/review-threads/decknix-pr-review-view.el"
+    },
+    {
+      "old": "decknix-pr-review-view-open-diff",
+      "new": "deckmacs-pr-review-view-open-diff",
       "kind": "defun",
       "category": "emacs",
       "file": "modules/home/agent-shell/review-threads/decknix-pr-review-view.el"
@@ -4125,6 +4174,20 @@
     {
       "old": "decknix-pr-review-view-thread-url",
       "new": "deckmacs-pr-review-view-thread-url",
+      "kind": "defun",
+      "category": "emacs",
+      "file": "modules/home/agent-shell/review-threads/decknix-pr-review-view.el"
+    },
+    {
+      "old": "decknix-pr-review-view-visit-file-at-point",
+      "new": "deckmacs-pr-review-view-visit-file-at-point",
+      "kind": "defun",
+      "category": "emacs",
+      "file": "modules/home/agent-shell/review-threads/decknix-pr-review-view.el"
+    },
+    {
+      "old": "decknix-pr-review-view-worktree-dir",
+      "new": "deckmacs-pr-review-view-worktree-dir",
       "kind": "defun",
       "category": "emacs",
       "file": "modules/home/agent-shell/review-threads/decknix-pr-review-view.el"
@@ -9555,6 +9618,13 @@
       "kind": "defconst",
       "category": "emacs",
       "file": "modules/home/agent-shell/plan-review/decknix-plan-review.el"
+    },
+    {
+      "old": "decknix-pr-review-diff-minor-mode-map",
+      "new": "deckmacs-pr-review-diff-minor-mode-map",
+      "kind": "defvar",
+      "category": "emacs",
+      "file": "modules/home/agent-shell/review-threads/decknix-pr-review-view.el"
     },
     {
       "old": "decknix-pr-review-view-execute-command",

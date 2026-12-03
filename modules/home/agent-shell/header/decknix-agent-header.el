@@ -382,8 +382,8 @@ renders as ^J, not a line break.  All items therefore live on one line."
                       'face face)
           parts)
     ;; Item 1b: Coordinator or Coordinated-Lane role badge
-    (when (fboundp 'decknix-coordinator-header-badge)
-      (when-let ((cbadge (ignore-errors (decknix-coordinator-header-badge (current-buffer)))))
+    (when (fboundp 'deckmacs-coordinator-header-badge)
+      (when-let ((cbadge (ignore-errors (deckmacs-coordinator-header-badge (current-buffer)))))
         (push cbadge parts)))
     ;; Item 2: Conversation tags (stable)
     (when tags

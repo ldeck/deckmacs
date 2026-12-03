@@ -2417,16 +2417,16 @@ let
     ];
   };
 
-  # Coordinator mode (`decknix-coordinator-mode', `C-c s M'), engine-pool
-  # mode (`decknix-coordinator-engine-mode', `C-c s E'), lane drill-down
-  # (`C-c s g' / `C-c s G' / `C-c s ^'), and coordinator <-> lane message
+  # Coordinator mode (`deckmacs-coordinator-mode', `C-c s M'), engine-pool
+  # mode (`deckmacs-coordinator-engine-mode', `C-c s E'), lane drill-down
+  # (`C-c s J' / `C-c s T' / `C-c s ^'), and coordinator <-> lane message
   # queue & log viewer (`*Coordinator Messages*', `C-c s m').
-  decknix-agent-coordinator-el = mkEmacsTestedPackage {
-    pname = "decknix-agent-coordinator";
+  deckmacs-agent-coordinator-el = mkEmacsTestedPackage {
+    pname = "deckmacs-agent-coordinator";
     src = ./agent-shell/coordinator;
     packageRequires = [ ];
     testFiles = [
-      "decknix-agent-coordinator-test.el"
+      "deckmacs-agent-coordinator-test.el"
     ];
   };
 
@@ -3918,7 +3918,7 @@ in
           decknix-agent-prompt-probe-el
           decknix-hub-pr-memory-el
           decknix-task-lineage-el
-          decknix-agent-coordinator-el
+          deckmacs-agent-coordinator-el
           decknix-hub-wt-stale-el
           decknix-agent-welcome-el
           decknix-agent-turn-signals-el
@@ -4634,9 +4634,10 @@ in
         (require 'decknix-task-lineage)
         (require 'decknix-task-journey)
         (declare-function decknix-task-journey "decknix-task-journey" (&optional buffer))
-        ;; `C-c s M' / `E' / `g' / `G' / `^' / `m': Coordinator & Engine-Pool
-        ;; modes, lane drill-down/tiling, and message queue/log viewer.
-        (require 'decknix-agent-coordinator nil t)
+        ;; `C-c s M' / `E' / `J' / `T' / `^' / `m' (and `C-c s C'):
+        ;; Coordinator & Engine-Pool modes, lane drill-down/tiling, and
+        ;; message queue/log viewer.
+        (require 'deckmacs-agent-coordinator nil t)
         ;; The URLs a session is handling: `C-c s O' / `U' / `<' / `>' in
         ;; every agent-shell buffer (bound with the rest of the local
         ;; `C-c s' map below), and `decknix-review-session-mode' switched on
@@ -9051,12 +9052,22 @@ returns a fresh plist so the caller's is not mutated."
                       ;; C-c s j: per-session subtask-journey timeline (#155).
                       (define-key map (kbd "j") 'decknix-task-journey)
                       ;; Coordinator & Engine-Pool modes, lane drill-down/tiling, and message log
-                      (define-key map (kbd "M") 'decknix-coordinator-mode)
-                      (define-key map (kbd "E") 'decknix-coordinator-engine-configure)
-                      (define-key map (kbd "g") 'decknix-coordinator-jump-to-lane)
-                      (define-key map (kbd "G") 'decknix-coordinator-tile-lanes)
-                      (define-key map (kbd "^") 'decknix-coordinator-up-to-coordinator)
-                      (define-key map (kbd "m") 'decknix-coordinator-messages)
+                      ;; (C-c s g remains `decknix-agent-session-grep' above)
+                      (define-key map (kbd "M") 'deckmacs-coordinator-mode)
+                      (define-key map (kbd "E") 'deckmacs-coordinator-engine-configure)
+                      (define-key map (kbd "J") 'deckmacs-coordinator-jump-to-lane)
+                      (define-key map (kbd "T") 'deckmacs-coordinator-tile-lanes)
+                      (define-key map (kbd "^") 'deckmacs-coordinator-up-to-coordinator)
+                      (define-key map (kbd "m") 'deckmacs-coordinator-messages)
+                      (let ((coord-map (make-sparse-keymap)))
+                        (define-key coord-map (kbd "m") 'deckmacs-coordinator-mode)
+                        (define-key coord-map (kbd "e") 'deckmacs-coordinator-engine-configure)
+                        (define-key coord-map (kbd "l") 'deckmacs-coordinator-jump-to-lane)
+                        (define-key coord-map (kbd "t") 'deckmacs-coordinator-tile-lanes)
+                        (define-key coord-map (kbd "^") 'deckmacs-coordinator-up-to-coordinator)
+                        (define-key coord-map (kbd "u") 'deckmacs-coordinator-up-to-coordinator)
+                        (define-key coord-map (kbd "q") 'deckmacs-coordinator-messages)
+                        (define-key map (kbd "C") coord-map))
                       ;; C-c s t — session-scoped tags sub-prefix
                       (define-key tag-map (kbd "l") 'decknix-agent-tag-show)
                       (define-key tag-map (kbd "a") 'decknix-agent-tag-add)
@@ -9101,6 +9112,19 @@ returns a fresh plist so the caller's is not mutated."
                         "C-c s a" "resources (sub-agents/PRs)"
                         "C-c s P" "plan review (steps + diagrams)"
                         "C-c s j" "task journey (task->PR->deploy)"
+                        "C-c s M" "toggle coordinator mode"
+                        "C-c s E" "configure engine pool & cylinders"
+                        "C-c s J" "jump to coordinator lane"
+                        "C-c s T" "tile coordinator lanes"
+                        "C-c s ^" "jump up to parent coordinator"
+                        "C-c s m" "coordinator message queue & log"
+                        "C-c s C"   "coordinator…"
+                        "C-c s C m" "toggle coordinator mode"
+                        "C-c s C e" "configure engine pool"
+                        "C-c s C l" "jump to lane"
+                        "C-c s C t" "tile lanes (split view)"
+                        "C-c s C ^" "jump up to coordinator"
+                        "C-c s C q" "message queue & log"
                         "C-c s v" "review last exchange"
                         "C-c s t"   "tags…"
                         "C-c s t l" "list / filter by tag"
