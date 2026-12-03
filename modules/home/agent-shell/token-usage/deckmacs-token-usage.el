@@ -52,26 +52,27 @@
 ;; ── Provider Icons & Plan Normalization (pure) ───────────────────────
 
 (defun deckmacs-token-usage-provider-icon (label-or-provider &optional face-override)
-  "Return a propertized Nerd Font icon for LABEL-OR-PROVIDER.  Pure."
+  "Return a propertized provider icon for LABEL-OR-PROVIDER.  Pure."
   (let* ((k (downcase (or label-or-provider "")))
          (spec (cond
                 ((or (string-match-p "claude\\|anthropic" k))
-                 (cons #xf06a9 "#ff9e64")) ; 󰚩 robot/Claude
+                 (cons #x273b "#d97757")) ; ✻ Claude starburst in terracotta
                 ((string-match-p "codex\\|openai" k)
-                 (cons #xf121 "#73daca"))  ;  code/Codex
+                 (cons #xf121 "#73daca")) ;  code/Codex
                 ((string-match-p "vertex\\|gemini\\|google\\|gcloud" k)
-                 (cons #xf1a0 "#7aa2f7"))  ;  Google/Vertex
+                 (cons #xf1a0 "#7aa2f7")) ;  Google/Vertex
                 ((string-match-p "antigravity\\|agy" k)
-                 (cons #xf135 "#bb9af7"))  ;  rocket/Antigravity
+                 (cons #xf135 "#bb9af7")) ;  rocket/Antigravity
                 ((string-match-p "local\\|llama\\|ollama" k)
-                 (cons #xf233 "#9ece6a"))  ;  server/Local
+                 (cons #xf233 "#9ece6a")) ;  server/Local
                 (t
-                 (cons #xf06a9 "#7dcfff"))))
+                 (cons #x273b "#7dcfff"))))
          (ch (string (car spec)))
          (color (cdr spec)))
     (propertize ch 'face (or face-override
                              (list :family "JetBrainsMono Nerd Font Mono"
-                                   :foreground color)))))
+                                   :foreground color
+                                   :weight 'bold)))))
 
 (defun deckmacs-token-usage-normalize-plan (label plan)
   "Normalize PLAN display string for account LABEL.  Pure."

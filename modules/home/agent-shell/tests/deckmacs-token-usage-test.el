@@ -5,7 +5,7 @@
 
 (ert-deftest deckmacs-token-usage-test-icons-and-plan-normalization ()
   "Provider icons and normalized plans render distinct symbols and harness labels."
-  (should (= (aref (deckmacs-token-usage-provider-icon "claude") 0) #xf06a9))
+  (should (= (aref (deckmacs-token-usage-provider-icon "claude") 0) #x273b))
   (should (= (aref (deckmacs-token-usage-provider-icon "codex") 0) #xf121))
   (should (= (aref (deckmacs-token-usage-provider-icon "vertex") 0) #xf1a0))
   (should (= (aref (deckmacs-token-usage-provider-icon "antigravity") 0) #xf135))
