@@ -95,6 +95,9 @@ Nil means unbounded dynamic scaling."
 (defvar-local deckmacs-coordinator--saved-window-config nil
   "Saved window configuration before `deckmacs-coordinator-tile-lanes'.")
 
+(defvar-local deckmacs-coordinator--explicitly-disabled nil
+  "Non-nil when `deckmacs-coordinator-mode' was explicitly turned off in this buffer.")
+
 ;; Forward declarations
 (declare-function agent-shell-buffers "agent-shell" ())
 (declare-function decknix--agent-tags-for-buffer "decknix-agent-tags-read" (buffer))
@@ -179,16 +182,51 @@ Nil means unbounded dynamic scaling."
 
 ;; ── Coordinator Minor Mode & Lane Discovery ──────────────────────────
 
-(defun deckmacs-coordinator-buffer-p (&optional buffer)
-  "Return non-nil when BUFFER is a coordinator (by mode or `coordinator' tag)."
+(defun deckmacs-coordinator--tagged-p (&optional buffer)
+  "Return non-nil when BUFFER carries the `coordinator' tag or buffer name."
   (let ((buf (or buffer (current-buffer))))
     (and (buffer-live-p buf)
          (with-current-buffer buf
-           (or (bound-and-true-p deckmacs-coordinator-mode)
-               (let ((tags (and (fboundp 'decknix--agent-tags-for-buffer)
+           (or (let ((tags (and (fboundp 'decknix--agent-tags-for-buffer)
                                 (ignore-errors (decknix--agent-tags-for-buffer buf)))))
                  (and (member "coordinator" tags) t))
-               (string-match-p "\\bcoordinator\\b" (buffer-name buf)))))))
+               (and (string-match-p "\\bcoordinator\\b" (buffer-name buf)) t))))))
+
+(defun deckmacs-coordinator-maybe-auto-enable (&optional buffer)
+  "Auto-enable `deckmacs-coordinator-mode' on BUFFER if tagged `coordinator' and not explicitly disabled."
+  (let ((buf (or buffer (current-buffer))))
+    (when (and (buffer-live-p buf)
+               (with-current-buffer buf
+                 (and (not (bound-and-true-p deckmacs-coordinator-mode))
+                      (not deckmacs-coordinator--explicitly-disabled)
+                      (deckmacs-coordinator--tagged-p buf))))
+      (with-current-buffer buf
+        (setq deckmacs-coordinator-mode t)
+        (deckmacs-coordinator-engine-mode 1)))))
+
+(defun deckmacs-coordinator-buffer-p (&optional buffer)
+  "Return non-nil when `deckmacs-coordinator-mode' is active in BUFFER.
+Auto-enables the mode first if BUFFER is tagged `coordinator' and was not
+explicitly disabled by the user."
+  (let ((buf (or buffer (current-buffer))))
+    (when (buffer-live-p buf)
+      (deckmacs-coordinator-maybe-auto-enable buf)
+      (with-current-buffer buf
+        (bound-and-true-p deckmacs-coordinator-mode)))))
+
+(defun deckmacs-coordinator-sidebar-label (short-name &optional buffer)
+  "Format SHORT-NAME for `*Agent Sidebar*'.
+When `deckmacs-coordinator-mode' is active in BUFFER, replaces the
+`coordinator' tag segment with `👑 ' (e.g. `coordinator/hx/us' -> `👑 hx/us').
+When inactive, returns SHORT-NAME with the `coordinator' tag preserved."
+  (if (and buffer (deckmacs-coordinator-buffer-p buffer))
+      (let* ((segs (split-string (or short-name "") "/" t))
+             (rest (seq-remove (lambda (s) (equal (downcase s) "coordinator")) segs))
+             (crown (propertize "👑" 'face 'deckmacs-coordinator-badge-face)))
+        (if rest
+            (concat crown " " (string-join rest "/"))
+          crown))
+    short-name))
 
 (defun deckmacs-coordinator--lane-code-from-tags-or-name (tags name)
   "Extract short lane code (e.g. \"05\") from TAGS or buffer NAME, or nil.  Pure."
@@ -679,10 +717,15 @@ engine pool and cylinder cap."
   :lighter " Coord"
   :keymap deckmacs-coordinator-mode-map
   (if deckmacs-coordinator-mode
-      (deckmacs-coordinator-engine-mode 1)
+      (progn
+        (setq deckmacs-coordinator--explicitly-disabled nil)
+        (deckmacs-coordinator-engine-mode 1))
+    (setq deckmacs-coordinator--explicitly-disabled t)
     (deckmacs-coordinator-engine-mode -1))
   (when (fboundp 'decknix--header-update)
     (ignore-errors (decknix--header-update)))
+  (when (fboundp 'agent-shell-workspace-sidebar-refresh)
+    (ignore-errors (agent-shell-workspace-sidebar-refresh)))
   (when (fboundp 'decknix--hub-paint-sidebar)
     (ignore-errors (decknix--hub-paint-sidebar t))))
 

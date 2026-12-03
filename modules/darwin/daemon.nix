@@ -149,21 +149,25 @@ in
     # session so emacsclient finds the correct socket. A CLI status check after
     # activation separately distinguishes binary changes from config changes.
     system.activationScripts.postActivation.text = lib.mkAfter ''
-      USER_ID=$(id -u ${username})
-      PROBE=$(${pkgs.coreutils}/bin/timeout 5 \
-        launchctl asuser "$USER_ID" sudo -u ${username} \
-          ${emacsPackage}/bin/emacsclient -e \
-            '(if (and (boundp (quote deckmacs--loaded-store-path)) (fboundp (quote deckmacs--resolve-current-default-el))) (if (equal deckmacs--loaded-store-path (deckmacs--store-path-for (deckmacs--resolve-current-default-el))) "current" "changed") "unknown")' \
-          2>/dev/null || true)
-      case "$PROBE" in
-        '"current"') echo "emacs: configuration already loaded; no restart needed" ;;
-        '"changed"')
-          printf '\033[1;33m⚠️  EMACS CHANGE NOT LOADED: restart the server to apply it.\033[0m\n'
-          echo '   decknix switch --restart-emacs  (restores every window and session)'
-          echo '   or: launchctl kickstart -k gui/$(id -u)/org.nixos.emacs-server'
-          ;;
-        *) printf '\033[1;33m⚠️  EMACS STATUS UNKNOWN: daemon did not answer within 5s; check before restarting.\033[0m\n' ;;
-      esac
+      if [ "''${DECKNIX_CYCLING_EMACS:-}" = "1" ]; then
+        echo "emacs: restart scheduled by decknix switch --restart-emacs"
+      else
+        USER_ID=$(id -u ${username})
+        PROBE=$(${pkgs.coreutils}/bin/timeout 5 \
+          launchctl asuser "$USER_ID" sudo -u ${username} \
+            ${emacsPackage}/bin/emacsclient -e \
+              '(if (and (boundp (quote deckmacs--loaded-store-path)) (fboundp (quote deckmacs--resolve-current-default-el))) (if (equal deckmacs--loaded-store-path (deckmacs--store-path-for (deckmacs--resolve-current-default-el))) "current" "changed") "unknown")' \
+            2>/dev/null || true)
+        case "$PROBE" in
+          '"current"') echo "emacs: configuration already loaded; no restart needed" ;;
+          '"changed"')
+            printf '\033[1;33m⚠️  EMACS CHANGE NOT LOADED: restart the server to apply it.\033[0m\n'
+            echo '   decknix switch --restart-emacs  (restores every window and session)'
+            echo '   or: launchctl kickstart -k gui/$(id -u)/org.nixos.emacs-server'
+            ;;
+          *) printf '\033[1;33m⚠️  EMACS STATUS UNKNOWN: daemon did not answer within 5s; check before restarting.\033[0m\n' ;;
+        esac
+      fi
     '';
   };
 }

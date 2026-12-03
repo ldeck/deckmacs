@@ -21,6 +21,26 @@
     (should-not deckmacs-coordinator-mode)
     (should-not deckmacs-coordinator-engine-mode)))
 
+(ert-deftest deckmacs-coordinator-test-sidebar-crown-vs-tag ()
+  "Active coordinator mode replaces `coordinator' tag with `👑'; inactive mode shows the tag."
+  (let ((cbuf (generate-new-buffer "*Claude: coordinator/hx/us*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'decknix--agent-tags-for-buffer)
+                   (lambda (_) '("coordinator" "hx" "us"))))
+          ;; Auto-enables on first check for a `coordinator'-tagged buffer
+          (should (deckmacs-coordinator-buffer-p cbuf))
+          (should (equal "👑 hx/us"
+                         (substring-no-properties
+                          (deckmacs-coordinator-sidebar-label "coordinator/hx/us" cbuf))))
+          ;; Turning the mode off shows the `coordinator' tag instead of the crown
+          (with-current-buffer cbuf
+            (deckmacs-coordinator-mode -1))
+          (should-not (deckmacs-coordinator-buffer-p cbuf))
+          (should (equal "coordinator/hx/us"
+                         (substring-no-properties
+                          (deckmacs-coordinator-sidebar-label "coordinator/hx/us" cbuf)))))
+      (kill-buffer cbuf))))
+
 (ert-deftest deckmacs-coordinator-test-lane-discovery-and-badges ()
   "Coordinator discovers matching lane buffers and lane header badge identifies parent coordinator."
   (let ((cbuf (generate-new-buffer "*Claude: team/alpha*"))

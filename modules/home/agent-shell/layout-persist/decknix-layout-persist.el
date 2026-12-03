@@ -1008,7 +1008,7 @@ gets a one-line JSON summary when the save is done."
 RESTORE is `decknix-layout--last-restore' (or nil when nothing was
 restored), SESSIONS a list of plists (:name :status :history :permission)
 for every agent buffer, REATTACH the broker reattach report plist."
-  `((layout . ,(or (plist-get restore :summary) :json-null))
+  `((layout . ,(or (plist-get restore :summary) json-null))
     (resumed . ,(or (plist-get restore :resumed) 0))
     (missingBuffers . ,(or (plist-get restore :missing) 0))
     (failed . ,(vconcat (mapcar (lambda (f) `((name . ,(or (car f) "?"))
@@ -1018,7 +1018,7 @@ for every agent buffer, REATTACH the broker reattach report plist."
                   (mapcar (lambda (s)
                             `((name . ,(plist-get s :name))
                               (status . ,(or (plist-get s :status) "unknown"))
-                              (historyTurns . ,(or (plist-get s :history) :json-null))
+                              (historyTurns . ,(or (plist-get s :history) json-null))
                               (permission . ,(if (plist-get s :permission) t :json-false))))
                           sessions)))
     (reattach . ((done . ,(or (plist-get reattach :done) 0))
@@ -1030,27 +1030,42 @@ for every agent buffer, REATTACH the broker reattach report plist."
   (let (out)
     (dolist (buf (buffer-list))
       (when (decknix-layout--agent-buffer-p buf)
-        (push (list :name (substring-no-properties (buffer-name buf))
-                    :status (and (fboundp 'decknix-agent-buffer-status)
-                                 (ignore-errors (decknix-agent-buffer-status buf)))
-                    :history (decknix-layout--local 'decknix--continuity-rendered buf)
-                    :permission (decknix-layout--local 'decknix--continuity-permission buf))
-              out)))
+        (let* ((raw-name (substring-no-properties (buffer-name buf)))
+               (saved-name (decknix-layout--local 'decknix--agent-saved-session-name buf))
+               (name (if (and (stringp saved-name)
+                              (not (string-empty-p saved-name))
+                              (string-match-p "Agent @" raw-name))
+                         saved-name
+                       raw-name)))
+          (push (list :name name
+                      :status (and (fboundp 'decknix-agent-buffer-status)
+                                   (ignore-errors (decknix-agent-buffer-status buf)))
+                      :history (decknix-layout--local 'decknix--continuity-rendered buf)
+                      :permission (decknix-layout--local 'decknix--continuity-permission buf))
+                out))))
     (nreverse out)))
 
-(defun decknix-layout-write-restart-summary ()
-  "Write what the restart brought back to `decknix-layout-restart-summary-file'."
-  (ignore-errors
-    (make-directory (file-name-directory decknix-layout-restart-summary-file) t)
-    (let ((tmp (make-temp-file (concat decknix-layout-restart-summary-file ".tmp-"))))
-      (with-temp-file tmp
-        (insert (json-encode
-                 (decknix-layout--restart-summary-data
-                  decknix-layout--last-restore
-                  (decknix-layout--live-sessions-report)
-                  (bound-and-true-p decknix--broker-reattach-last-report)))
-                "\n"))
-      (rename-file tmp decknix-layout-restart-summary-file t))))
+(defun decknix-layout-write-restart-summary (&optional retries-left)
+  "Write what the restart brought back to `decknix-layout-restart-summary-file'.
+When RETRIES-LEFT is a positive integer and any session is still in
+`initializing' status, waits 3s and retries so the summary reflects final
+session names and restored history turns."
+  (let ((sessions (decknix-layout--live-sessions-report)))
+    (if (and (numberp retries-left)
+             (> retries-left 0)
+             (seq-some (lambda (s) (equal (plist-get s :status) "initializing")) sessions))
+        (run-with-timer 3 nil #'decknix-layout-write-restart-summary (1- retries-left))
+      (ignore-errors
+        (make-directory (file-name-directory decknix-layout-restart-summary-file) t)
+        (let ((tmp (make-temp-file (concat decknix-layout-restart-summary-file ".tmp-"))))
+          (with-temp-file tmp
+            (insert (json-encode
+                     (decknix-layout--restart-summary-data
+                      decknix-layout--last-restore
+                      sessions
+                      (bound-and-true-p decknix--broker-reattach-last-report)))
+                    "\n"))
+          (rename-file tmp decknix-layout-restart-summary-file t))))))
 
 (defun decknix-layout--summary-delay (uptime)
   "Seconds to wait before summarising, given daemon UPTIME.  Pure-ish.
@@ -1065,7 +1080,7 @@ report names what actually stayed."
 (defun decknix-layout--schedule-restart-summary ()
   (run-with-timer (decknix-layout--summary-delay
                    (float-time (time-subtract nil before-init-time)))
-                  nil #'decknix-layout-write-restart-summary))
+                  nil #'decknix-layout-write-restart-summary 8))
 
 ;; -- Startup offer ------------------------------------------------------------
 
@@ -1081,8 +1096,7 @@ restart: restore layout and sessions without asking, then report."
       (let ((layout (decknix-layout--read-file))
             (now (float-time)))
         (when restart
-          (setq decknix-layout--last-restore nil)
-          (decknix-layout--schedule-restart-summary))
+          (setq decknix-layout--last-restore nil))
         (when (and layout (decknix-layout--recent-p layout now))
           (let ((desc (format "%s, saved %s" (decknix-layout--summary layout)
                               (decknix-layout--age-string layout now)))
@@ -1099,7 +1113,9 @@ restart: restore layout and sessions without asking, then report."
                         (quit nil))
                  (?y (decknix-layout-restore nil t))
                  (?l (decknix-layout-restore nil nil))
-                 (_ (message "decknix: not restored; %s restores it later" key)))))))))))
+                 (_ (message "decknix: not restored; %s restores it later" key)))))))
+        (when restart
+          (decknix-layout--schedule-restart-summary))))))
 
 (defun decknix-layout--offer-safely (frame &optional restart)
   "`decknix-layout--offer' from a timer: report errors instead of raising them."

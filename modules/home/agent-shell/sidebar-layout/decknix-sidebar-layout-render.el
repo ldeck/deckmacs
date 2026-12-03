@@ -1414,9 +1414,15 @@ Returns LINE-NUM.  RIGHT replaces the state word on the right."
   (let* ((session (plist-get row :session))
          (state (nth 3 session))
          (raw-name (decknix--layout-short-name (nth 0 session)))
-         (stripped (if (and decknix-sidebar-strip-coordinator-tags parent-tags)
-                       (decknix--layout-strip-parent-tags raw-name parent-tags)
-                     raw-name))
+         (sbuf (decknix--layout-session-buffer session))
+         (stripped-0 (if (and decknix-sidebar-strip-coordinator-tags parent-tags)
+                         (decknix--layout-strip-parent-tags raw-name parent-tags)
+                       raw-name))
+         (stripped (if (and (null parent-tags)
+                            sbuf
+                            (fboundp 'deckmacs-coordinator-sidebar-label))
+                       (deckmacs-coordinator-sidebar-label stripped-0 sbuf)
+                     stripped-0))
          (badge (and parent-tags (decknix--layout-session-engine-badge session)))
          (name (if badge (format "%s %s" stripped badge) stripped))
          (claims (plist-get row :repos))
@@ -1428,7 +1434,6 @@ Returns LINE-NUM.  RIGHT replaces the state word on the right."
                     (format "%s · %s" compact-counts base-right)
                   base-right))
          (left (format " %s  " (decknix--layout-state-glyph state)))
-         (sbuf (decknix--layout-session-buffer session))
          (block-start (point)))
     ;; Coloured by state as well as worded: the glyph and colour carry it
     ;; even where a narrow window truncates the name.
