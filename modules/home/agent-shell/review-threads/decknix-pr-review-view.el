@@ -834,8 +834,38 @@ truncated."
   (expand-file-name "~/Code/examplecloud/.nc-tools/bin/pr-review-execute")
   "Path to `pr-review-execute' used by `C-c C-c' (`decknix-pr-review-view-submit').")
 
+(defun decknix-pr-review-view--session-buffers-for (owner repo number)
+  "Return all live `agent-shell-mode' buffers reviewing OWNER/REPO#NUMBER."
+  (let* ((num (if (numberp number) number (string-to-number (format "%s" number))))
+         (pr-key (format "%s#%s" repo num))
+         (full-key (format "%s/%s#%s" owner repo num))
+         (slug-pat (format "\\bpr-%s-%s\\b\\|#%s/%s\\b\\|\\b%s#%s\\b"
+                           (regexp-quote repo) num
+                           num (regexp-quote repo)
+                           (regexp-quote repo) num))
+         (out nil))
+    (dolist (b (buffer-list))
+      (when (and (buffer-live-p b)
+                 (with-current-buffer b (derived-mode-p 'agent-shell-mode)))
+        (with-current-buffer b
+          (let* ((ck (bound-and-true-p decknix--agent-conv-key))
+                 (prs (and ck (fboundp 'decknix--agent-review-prs-for-conv-key)
+                           (ignore-errors (decknix--agent-review-prs-for-conv-key ck))))
+                 (tags (and (fboundp 'decknix--agent-tags-for-buffer)
+                            (ignore-errors (decknix--agent-tags-for-buffer b)))))
+            (when (or (seq-some (lambda (k)
+                                  (or (string-equal-ignore-case k pr-key)
+                                      (string-equal-ignore-case k full-key)))
+                                prs)
+                      (let ((case-fold-search t))
+                        (string-match-p slug-pat (buffer-name b)))
+                      (and (member (format "#%s" num) tags)
+                           (member repo tags)))
+              (push b out))))))
+    (nreverse out)))
+
 (defun decknix-pr-review-view--mark-submitted (owner repo number verdict)
-  "Update in-memory review feed, review session state, Review Board, and Sidebar after submitting VERDICT on OWNER/REPO#NUMBER."
+  "Update in-memory review feed, stand down the review session, and refresh Review Board and Sidebar after submitting VERDICT on OWNER/REPO#NUMBER."
   (let ((gh-state (pcase verdict
                     ("APPROVE" "APPROVED")
                     ("REQUEST_CHANGES" "CHANGES_REQUESTED")
@@ -856,19 +886,32 @@ truncated."
             (setf (alist-get 're_requested item) nil)
             (setf (alist-get 'needs_reply item) nil)
             (setf (alist-get 'i_replied_last item) t)))))
-    ;; 2. Mark `:submitted' and clear `:attention' / `asking' on any live review session buffer for this PR.
-    (let ((needle (format "#%s/%s" num repo)))
-      (dolist (b (buffer-list))
-        (when (and (buffer-live-p b)
-                   (or (string-match-p (regexp-quote needle) (buffer-name b))
-                       (string-match-p (regexp-quote (format "%s#%s" repo num)) (buffer-name b))))
-          (with-current-buffer b
-            (setq-local decknix-pr-review-view--submitted t)
-            (when (boundp 'decknix-agent-turn--signals)
-              (setq decknix-agent-turn--signals
-                    '(:posted t :done t :attention nil :ask nil)))
-            (when (fboundp 'decknix-attention-clear)
-              (ignore-errors (decknix-attention-clear b)))))))
+    ;; 2. Stand down any live review session buffer covering this PR:
+    ;;    - mark `decknix-pr-review-view--submitted'
+    ;;    - clear `decknix--agent-turn-closing-text' and `decknix--agent-turn-ask-memo'
+    ;;      so `decknix-agent-buffer-status' stops reporting `"asking"'
+    ;;    - send a stand-down message to the agent so it exits its confirmation gate
+    ;;    - arm auto-close so the session cleans up once settled.
+    (let ((stand-down-msg
+           (format "Review actioned and submitted directly from Emacs (%s on %s/%s#%s). Do not post anything further to GitHub or Slack; stand down and conclude."
+                   verdict owner repo num)))
+      (dolist (b (decknix-pr-review-view--session-buffers-for owner repo num))
+        (with-current-buffer b
+          (setq-local decknix-pr-review-view--submitted t)
+          (when (boundp 'decknix--agent-turn-closing-text)
+            (setq-local decknix--agent-turn-closing-text nil))
+          (when (boundp 'decknix--agent-turn-ask-memo)
+            (setq-local decknix--agent-turn-ask-memo nil))
+          (when (fboundp 'decknix-attention-clear)
+            (ignore-errors (decknix-attention-clear b)))
+          (when (fboundp 'decknix-agent-arm-auto-close)
+            (ignore-errors (decknix-agent-arm-auto-close)))
+          (cond
+           ((fboundp 'decknix--compose-submit-after-wait)
+            (ignore-errors (decknix--compose-submit-after-wait b stand-down-msg)))
+           ((and (boundp 'decknix-agent-turn-reply-send-function)
+                 (functionp decknix-agent-turn-reply-send-function))
+            (ignore-errors (funcall decknix-agent-turn-reply-send-function b stand-down-msg)))))))
     ;; 3. Refresh Review Board and Sidebar immediately.
     (when (fboundp 'decknix-review-board-refresh)
       (ignore-errors (decknix-review-board-refresh)))

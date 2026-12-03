@@ -188,5 +188,27 @@
                                         (buffer-string)))))
           (kill-buffer vbuf))))))
 
+(ert-deftest decknix-prv--mark-submitted-stands-down-review-session ()
+  "Submitting from `*PR Review*' clears the session's asking state and sends a stand-down prompt."
+  (let ((sbuf (generate-new-buffer "*Claude: pr-upside-22541*"))
+        (sent nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'derived-mode-p)
+                   (lambda (&rest modes) (memq 'agent-shell-mode modes)))
+                  ((symbol-function 'decknix--compose-submit-after-wait)
+                   (lambda (target input) (push (cons target input) sent))))
+          (with-current-buffer sbuf
+            (setq-local decknix--agent-turn-closing-text "Ready to proceed?")
+            (setq-local decknix--agent-turn-ask-memo '("Ready to proceed?" . (:verdict "APPROVE"))))
+          (decknix-pr-review-view--mark-submitted "UpsideRealty" "upside" 22541 "APPROVE")
+          (with-current-buffer sbuf
+            (should decknix-pr-review-view--submitted)
+            (should-not decknix--agent-turn-closing-text)
+            (should-not decknix--agent-turn-ask-memo))
+          (should (= 1 (length sent)))
+          (should (eq sbuf (caar sent)))
+          (should (string-match-p "stand down" (cdar sent))))
+      (kill-buffer sbuf))))
+
 (provide 'decknix-pr-review-view-test)
 ;;; decknix-pr-review-view-test.el ends here

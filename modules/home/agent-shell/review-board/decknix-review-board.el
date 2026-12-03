@@ -294,8 +294,11 @@ in the first place."
                      (let* ((tags (ignore-errors
                                     (decknix--agent-tags-for-buffer buf)))
                             (plan (bound-and-true-p decknix--agent-turn-plan))
-                            (state nil))
-                       (setq state (ignore-errors (decknix-agent-buffer-status buf)))
+                            (submitted (and (boundp 'decknix-pr-review-view--submitted)
+                                            (buffer-local-value 'decknix-pr-review-view--submitted buf)))
+                            (state (if submitted
+                                       "finished"
+                                     (ignore-errors (decknix-agent-buffer-status buf)))))
                        (list :name (buffer-name buf)
                              :buffer buf
                              :conv-key ck
@@ -309,10 +312,10 @@ in the first place."
                              ;; what turn-signals already holds in memory:
                              ;; the closing turn (parsed once per turn) and
                              ;; the gate the last prompt answered.
-                             :ask (and (fboundp 'decknix-agent-turn-closing-ask)
+                             :ask (and (not submitted)
+                                       (fboundp 'decknix-agent-turn-closing-ask)
                                        (ignore-errors (decknix-agent-turn-closing-ask buf)))
-                             :posted (or (and (boundp 'decknix-pr-review-view--submitted)
-                                              (buffer-local-value 'decknix-pr-review-view--submitted buf))
+                             :posted (or submitted
                                          (and (fboundp 'decknix-agent-turn-closing-text)
                                               (decknix-agent-turn-ask-posted-p
                                                (decknix-agent-turn-closing-text buf))))
