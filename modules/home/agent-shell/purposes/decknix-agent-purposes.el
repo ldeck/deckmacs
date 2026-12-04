@@ -71,10 +71,10 @@ consult via `decknix-agent-purpose-resolve'.")
                     :aliases ("v8" "sonnet" "standard")))
     (fast        . (:provider claude-code :model "claude-haiku-5-5" :mode "bypassPermissions"
                     :aliases ("v6" "haiku" "light")))
-    (vertex      . (:provider pi :model "google-vertex/gemini-4-argon:high" :mode nil
-                    :aliases ("v12-vertex" "argon")))
-    (vertex-fast . (:provider pi :model "google-vertex/gemini-4-neon" :mode nil
-                    :aliases ("v6-vertex" "neon")))
+    (vertex      . (:provider pi :model "google-vertex/gemini-4-neon:high" :mode nil
+                    :aliases ("v12-vertex" "neon" "carbon" "argon")))
+    (vertex-fast . (:provider pi :model "google-vertex/gemini-4-hydrogen" :mode nil
+                    :aliases ("v6-vertex" "hydrogen")))
     (utility     . (:provider pi :model "google-vertex/gemini-3.8-flash" :mode nil
                     :aliases ("v4" "flash")))
     (codex       . (:provider pi :model "openai-codex/gpt-6.2-sol" :mode nil
@@ -204,8 +204,8 @@ reroutes `claude-code' to `pi' on Vertex Gemini 4 (`argon:high' for Opus,
      ((and (plist-get qs :limit-reached)
            (decknix-agent-purpose--valid-provider-p 'pi))
       (let ((vmodel (if (and (stringp model) (string-match-p "opus" model))
-                        "google-vertex/gemini-4-argon:high"
-                      "google-vertex/gemini-4-neon")))
+                        "google-vertex/gemini-4-neon:high"
+                      "google-vertex/gemini-4-hydrogen")))
         (list :provider 'pi :model vmodel :mode nil)))
      ((and (numberp (plist-get qs :week-percent))
            (>= (plist-get qs :week-percent) decknix-agent-purpose-opus-soft-cap-percent)

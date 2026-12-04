@@ -62,7 +62,7 @@ Common tiers:
   `v10'  Claude Fable 5.2
   `v8'   Claude Sonnet 5.5 (workhorse implementation)
   `v6'   Claude Haiku 5.5 (fast triage)
-  `vtx'  Gemini 4 Argon on Vertex AI (uncapped ADC pool)
+  `vtx'  Gemini 4 Neon on Vertex AI (uncapped ADC pool)
   `cdx'  OpenAI Codex
   `loc'  Local llama-server (:11480)"
   :type '(repeat string)
@@ -81,9 +81,9 @@ Nil means unbounded dynamic scaling."
 
 (defconst deckmacs-coordinator-engine-presets
   '(("v8 (Sonnet workhorse)"            . ("v8"))
-    ("v8+vtx (Sonnet + Vertex Argon)"   . ("v8" "vtx"))
+    ("v8+vtx (Sonnet + Vertex Neon)"    . ("v8" "vtx"))
     ("v12+v8 (Opus + Sonnet)"           . ("v12" "v8"))
-    ("vtx (Vertex Argon uncapped)"      . ("vtx"))
+    ("vtx (Vertex Neon uncapped)"       . ("vtx"))
     ("v8+vtx+loc (Hybrid cloud+local)"  . ("v8" "vtx" "loc"))
     ("all (v12, v8, v6, vtx, cdx, loc)" . ("v12" "v8" "v6" "vtx" "cdx" "loc")))
   "Named presets for `deckmacs-coordinator-engine-configure'.")

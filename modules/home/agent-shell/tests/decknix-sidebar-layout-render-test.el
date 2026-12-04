@@ -1272,7 +1272,9 @@ hides one silently; Reviews and WIP list only the board's sessions."
   (should (equal "v10" (decknix--layout-engine-badge-for-model "claude-fable-5-2")))
   (should (equal "v8" (decknix--layout-engine-badge-for-model "claude-sonnet-5-5")))
   (should (equal "v6" (decknix--layout-engine-badge-for-model "claude-haiku-5-5")))
-  (should (equal "vtx" (decknix--layout-engine-badge-for-model "google-vertex/gemini-4-argon:high")))
+  (should (equal "vtx" (decknix--layout-engine-badge-for-model "google-vertex/gemini-4-neon:high")))
+  (should (equal "vtx" (decknix--layout-engine-badge-for-model "google-vertex/gemini-4-carbon:high")))
+  (should (equal "vtx6" (decknix--layout-engine-badge-for-model "google-vertex/gemini-4-hydrogen")))
   (should (equal "cdx" (decknix--layout-engine-badge-for-model "openai-codex/gpt-6.2-sol")))
   (should (equal "03" (decknix--layout-lane-short-code '("*Claude: lane-03/us*" nil ("lane-03" "us") "ready" "/c" nil))))
   (with-temp-buffer

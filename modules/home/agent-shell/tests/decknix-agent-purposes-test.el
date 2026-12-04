@@ -234,8 +234,8 @@
                  (decknix-agent-engine-resolve "v12" t)))
   (should (equal '(:engine workhorse :provider claude-code :model "claude-sonnet-5-5" :mode "bypassPermissions")
                  (decknix-agent-engine-resolve 'workhorse t)))
-  (should (equal '(:engine vertex :provider pi :model "google-vertex/gemini-4-argon:high" :mode nil)
-                 (decknix-agent-engine-resolve "argon" t)))
+  (should (equal '(:engine vertex :provider pi :model "google-vertex/gemini-4-neon:high" :mode nil)
+                 (decknix-agent-engine-resolve "neon" t)))
   (should (equal '(:engine codex :provider pi :model "openai-codex/gpt-6.2-sol" :mode nil)
                  (decknix-agent-engine-resolve "v10-codex" t)))
   (should (equal "workhorse"
@@ -250,7 +250,7 @@
                     (plist-get (decknix-agent-purpose-apply-quota-policy
                                 opus-cfg '(:limit-reached nil :week-percent 85.0))
                                :model)))
-     (should (equal '(:provider pi :model "google-vertex/gemini-4-argon:high" :mode nil)
+     (should (equal '(:provider pi :model "google-vertex/gemini-4-neon:high" :mode nil)
                     (decknix-agent-purpose-apply-quota-policy
                      opus-cfg '(:limit-reached t :week-percent 100.0)))))))
 
