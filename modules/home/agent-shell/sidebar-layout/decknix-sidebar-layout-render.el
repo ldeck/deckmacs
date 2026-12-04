@@ -1352,7 +1352,7 @@ merged PR."
        ((string-match-p "hydrogen" m) "vtx6")
        ((string-match-p "flash" m) "v4")
        ((string-match-p "codex\\|gpt-" m) "cdx")
-       ((string-match-p "llama\\|qwen\\|ollama" m) "loc")
+       ((string-match-p "decknix-llm\\|mlx-community\\|llama\\|qwen\\|ollama" m) "loc")
        (t nil)))))
 
 (defun decknix--layout-session-engine-badge (session)
