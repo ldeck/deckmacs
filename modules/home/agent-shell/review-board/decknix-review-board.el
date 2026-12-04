@@ -315,6 +315,7 @@ in the first place."
                              :ask (and (not submitted)
                                        (fboundp 'decknix-agent-turn-closing-ask)
                                        (ignore-errors (decknix-agent-turn-closing-ask buf)))
+                             :submitted submitted
                              :posted (or submitted
                                          (and (fboundp 'decknix-agent-turn-closing-text)
                                               (decknix-agent-turn-ask-posted-p
@@ -465,9 +466,21 @@ do exactly that."
   "Return the re-review info for PR KEY, or nil.  See
 `decknix-review-board-rereview-info'; SETTLED as there."
   (when-let* ((item (decknix-review-board--item-for-key key)))
-    (decknix-review-board-rereview-info
-     item settled (alist-get 'viewer decknix--hub-reviews)
-     (decknix-review-board-rereview-seen-head key))))
+    (let* ((sub (and (boundp 'decknix-pr-review-view--submitted-prs)
+                     (hash-table-p decknix-pr-review-view--submitted-prs)
+                     (gethash (downcase (or key "")) decknix-pr-review-view--submitted-prs)))
+           (sub-sha (car-safe sub))
+           (sub-at (cdr-safe sub))
+           (head (alist-get 'head_sha item))
+           (just-submitted (and sub
+                                (or (and (stringp sub-sha) (equal sub-sha head))
+                                    (and (eq sub-sha t)
+                                         (numberp sub-at)
+                                         (< (- (float-time) sub-at) 600))))))
+      (unless just-submitted
+        (decknix-review-board-rereview-info
+         item settled (alist-get 'viewer decknix--hub-reviews)
+         (decknix-review-board-rereview-seen-head key))))))
 
 (defun decknix-review-board--board-items ()
   "Return the requests to offer, plus every PR updated since my review.

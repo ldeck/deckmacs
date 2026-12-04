@@ -59,8 +59,11 @@
     ;; Transition trail `q→ship' and `✦' flash marker on item #6 (changed 30s ago)
     (should (string-match-p "✦⇢" open-txt))
     (should (string-match-p "q→ship" open-txt))
-    ;; Lane utilisation strip
-    (should (string-match-p "lanes: 01:ship◐ 02:bldr⚑(\\+2)" open-txt))
+    ;; Lane utilisation strip is off by default (each active row identifies its own role/lane)
+    (should-not (string-match-p "lanes:" open-txt))
+    (let ((deckmacs-sidebar-pipeline-show-lanes-strip t))
+      (should (string-match-p "lanes: 01:ship◐ 02:bldr⚑(\\+2)"
+                              (deckmacs-sidebar-pipeline-render-section feed deckmacs-pipeline-test--now 52 nil))))
     ;; Folded summary is a single line with the counts
     (should (= 1 (length (split-string (string-trim folded-txt) "\n"))))
     (should (string-match-p "▸ Pipeline (8 · det:1 q:1 clm:1 proc:1 ⚑:1 ship:1 ✓:1 ✗:1)" folded-txt))))

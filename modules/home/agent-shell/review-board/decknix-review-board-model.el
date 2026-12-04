@@ -441,7 +441,8 @@ whole group rather than being buried inside it."
          ;; your time: no needs-you face, no count in the header.
          (attention (and (not gone)
                          (memq phase decknix-review-board-attention-phases) t))
-         (rereview (and rereview-fn (= 1 (length prs))
+         (rereview (and (not (plist-get session :submitted))
+                        rereview-fn (= 1 (length prs))
                         (memq phase decknix-review-board-settled-phases)
                         (funcall rereview-fn (car prs) t)))
          (phase (if rereview 'updated phase)))

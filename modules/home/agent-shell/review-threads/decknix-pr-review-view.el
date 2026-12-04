@@ -83,6 +83,11 @@
 (defvar-local decknix-pr-review-view--submitted nil
   "Non-nil on an agent-shell review buffer whose review was submitted via `C-c C-c' in `*PR Review*'.")
 
+(defvar decknix-pr-review-view--submitted-prs (make-hash-table :test 'equal)
+  "Map `repo#number' -> `(HEAD-SHA . TIMESTAMP)' for reviews submitted via `C-c C-c'.
+Prevents `*Review Board*' from misclassifying a just-submitted review as
+`Re-review' before `decknix-hub' refreshes `github-reviews.json'.")
+
 (defun decknix-pr-review-view--heading (text)
   "Return TEXT as a styled section heading line."
   (concat (propertize (concat "━━ " text) 'face '(:inherit font-lock-keyword-face :weight bold))
@@ -872,20 +877,33 @@ truncated."
                     (_ "COMMENTED")))
         (full-repo (format "%s/%s" owner repo))
         (num (if (numberp number) number (string-to-number (format "%s" number)))))
-    ;; 1. Update in-memory `decknix--hub-reviews' so the Review Board moves the
-    ;;    row to `Posted' immediately without waiting for the next hub poll.
-    (when (and (boundp 'decknix--hub-reviews) (listp decknix--hub-reviews))
-      (let ((items (alist-get 'items decknix--hub-reviews)))
-        (dolist (item items)
-          (when (and (equal (alist-get 'number item) num)
-                     (string-equal-ignore-case (or (alist-get 'repo item) "") full-repo))
-            (setf (alist-get 'my_review item) gh-state)
-            (when (equal gh-state "APPROVED")
-              (setf (alist-get 'review_decision item) "APPROVED"))
-            (setf (alist-get 'pushed_since_my_review item) nil)
-            (setf (alist-get 're_requested item) nil)
-            (setf (alist-get 'needs_reply item) nil)
-            (setf (alist-get 'i_replied_last item) t)))))
+    ;; 1. Update in-memory `decknix--hub-reviews' and record in
+    ;;    `decknix-pr-review-view--submitted-prs' so the Review Board moves the
+    ;;    row to `Posted' immediately without misclassifying it as `Re-review'.
+    (let ((pr-key (downcase (format "%s#%s" repo num)))
+          (head-sha nil))
+      (when (and (boundp 'decknix--hub-reviews) (listp decknix--hub-reviews))
+        (let ((items (alist-get 'items decknix--hub-reviews)))
+          (dolist (item items)
+            (when (and (equal (alist-get 'number item) num)
+                       (string-equal-ignore-case (or (alist-get 'repo item) "") full-repo))
+              (setq head-sha (alist-get 'head_sha item))
+              (setf (alist-get 'my_review item) gh-state)
+              (when head-sha
+                (setf (alist-get 'my_review_sha item) head-sha))
+              (when (equal gh-state "APPROVED")
+                (setf (alist-get 'review_decision item) "APPROVED"))
+              (setf (alist-get 'since_review item) nil)
+              (setf (alist-get 'feedback_review item) nil)
+              (setf (alist-get 'review_stale item) nil)
+              (setf (alist-get 'pushed_since_my_review item) nil)
+              (setf (alist-get 're_requested item) nil)
+              (setf (alist-get 'needs_reply item) nil)
+              (setf (alist-get 'i_replied_last item) t)))))
+      (puthash pr-key (cons (or head-sha t) (float-time))
+               decknix-pr-review-view--submitted-prs)
+      (when (and head-sha (fboundp 'decknix-review-board-rereview-mark-seen))
+        (ignore-errors (decknix-review-board-rereview-mark-seen pr-key head-sha))))
     ;; 2. Stand down any live review session buffer covering this PR:
     ;;    - mark `decknix-pr-review-view--submitted'
     ;;    - clear `decknix--agent-turn-closing-text' and `decknix--agent-turn-ask-memo'

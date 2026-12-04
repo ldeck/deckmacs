@@ -1713,6 +1713,14 @@ are enabled, summarises scale and engine mix (e.g. \"6×v8 · ready\" or
               (if (= 1 (length lanes)) "" "s")
               (decknix--layout-session-status session)))))
 
+(defcustom decknix-sidebar-show-lane-pills nil
+  "When non-nil, render the `lanes: 01 02...' pill strip under a coordinator.
+Off by default: the coordinator row already summarises its lane pool
+\(`8×v8 · ready'), and active/blocked lanes identify themselves on their
+own rows below."
+  :type 'boolean
+  :group 'decknix)
+
 (defun decknix--layout-render-team (line-num width team raw-keys)
   "Render a coordinator TEAM: its row, then its lanes nested.  Returns LINE-NUM.
 
@@ -1744,37 +1752,72 @@ collapsed team still lists any lane blocked on the user."
       (setq line-num (1+ line-num)))
      ((and decknix-sidebar-compact-team-lanes
            (not (eq decknix-sidebar-wip-detail-mode 'all)))
-      (setq line-num (decknix--layout-render-lane-pills line-num lanes key))
-      (dolist (lane lanes)
-        (let* ((lrow (car lane))
-               (lsess (plist-get lrow :session))
-               (lstate (nth 3 lsess))
-               (lbuf (decknix--layout-session-buffer lsess)))
-          (when (decknix--layout-attention-p lstate)
-            (let* ((ask (decknix-layout-session-ask lbuf lstate))
-                   (hint (decknix-layout-session-reply-hint lbuf))
-                   (badge (decknix--layout-lane-badge lsess))
-                   (age (and lbuf (decknix-attention-age-label (decknix-attention-since lbuf))))
-                   (lead (concat (propertize "     ↳ " 'face 'font-lock-comment-face)
-                                 badge " "
-                                 (propertize "⚑ " 'face 'decknix-attention-face)))
-                   (body (concat (or ask (decknix--layout-session-status lsess))
-                                 (if hint (concat " · reply " hint) "")
-                                 (if age (concat " (" age ")") "")))
-                   (room (max 1 (- width (string-width lead))))
-                   (trimmed (if (> (string-width body) room)
-                                (concat (truncate-string-to-width body (max 1 (1- room))) "…")
-                              body)))
-              (insert (propertize (concat lead (propertize trimmed 'face 'font-lock-comment-face))
-                                  'decknix-layout-ask lsess
-                                  'decknix-layout-session lsess
-                                  'decknix-layout-buffer (nth 0 lsess)
-                                  'agent-shell-workspace-buffer lbuf
-                                  'decknix-layout-group-id key)
-                      "\n")
-              (setq line-num (1+ line-num))))))
-      (when (eq decknix-sidebar-wip-detail-mode 'actionable)
-        (dolist (tclaim (decknix--layout-merge-team-claims lanes t))
+      (when decknix-sidebar-show-lane-pills
+        (setq line-num (decknix--layout-render-lane-pills line-num lanes key)))
+      (let* ((tclaims (and (eq decknix-sidebar-wip-detail-mode 'actionable)
+                           (decknix--layout-merge-team-claims lanes t)))
+             (claimed-codes
+              (let ((codes nil))
+                (dolist (tc tclaims)
+                  (dolist (p (plist-get tc :pr-items))
+                    (when-let* ((ls (plist-get p :lane-session)))
+                      (push (decknix--layout-lane-short-code ls) codes)))
+                  (dolist (w (plist-get tc :wt-items))
+                    (when-let* ((ls (plist-get w :lane-session)))
+                      (push (decknix--layout-lane-short-code ls) codes))))
+                codes)))
+        (dolist (lane lanes)
+          (let* ((lrow (car lane))
+                 (lsess (plist-get lrow :session))
+                 (lstate (nth 3 lsess))
+                 (lcode (decknix--layout-lane-short-code lsess))
+                 (lbuf (decknix--layout-session-buffer lsess)))
+            (cond
+             ((decknix--layout-attention-p lstate)
+              (let* ((ask (decknix-layout-session-ask lbuf lstate))
+                     (hint (decknix-layout-session-reply-hint lbuf))
+                     (badge (decknix--layout-lane-badge lsess))
+                     (age (and lbuf (decknix-attention-age-label (decknix-attention-since lbuf))))
+                     (lead (concat (propertize "     ↳ " 'face 'font-lock-comment-face)
+                                   badge " "
+                                   (propertize "⚑ " 'face 'decknix-attention-face)))
+                     (body (concat (or ask (decknix--layout-session-status lsess))
+                                   (if hint (concat " · reply " hint) "")
+                                   (if age (concat " (" age ")") "")))
+                     (room (max 1 (- width (string-width lead))))
+                     (trimmed (if (> (string-width body) room)
+                                  (concat (truncate-string-to-width body (max 1 (1- room))) "…")
+                                body)))
+                (insert (propertize (concat lead (propertize trimmed 'face 'font-lock-comment-face))
+                                    'decknix-layout-ask lsess
+                                    'decknix-layout-session lsess
+                                    'decknix-layout-buffer (nth 0 lsess)
+                                    'agent-shell-workspace-buffer lbuf
+                                    'decknix-layout-group-id key)
+                        "\n")
+                (setq line-num (1+ line-num))))
+             ((and (not decknix-sidebar-show-lane-pills)
+                   (equal lstate "working")
+                   (not (member lcode claimed-codes)))
+              (let* ((badge (decknix--layout-lane-badge lsess))
+                     (lines (decknix--layout-session-lines lsess))
+                     (step (or (cdr (assq 'doing lines))
+                               (decknix--layout-short-name (nth 0 lsess))))
+                     (lead (concat (propertize "     ↳ " 'face 'font-lock-comment-face)
+                                   badge " "
+                                   (propertize "◐ " 'face '(:foreground "#7dcfff"))))
+                     (room (max 1 (- width (string-width lead))))
+                     (trimmed (if (> (string-width step) room)
+                                  (concat (truncate-string-to-width step (max 1 (1- room))) "…")
+                                step)))
+                (insert (propertize (concat lead (propertize trimmed 'face 'font-lock-comment-face))
+                                    'decknix-layout-session lsess
+                                    'decknix-layout-buffer (nth 0 lsess)
+                                    'agent-shell-workspace-buffer lbuf
+                                    'decknix-layout-group-id key)
+                        "\n")
+                (setq line-num (1+ line-num)))))))
+        (dolist (tclaim tclaims)
           (setq line-num (decknix--layout-render-claim-1
                           line-num width tclaim (plist-get tclaim :session) 'observed)))))
      (t
@@ -2024,17 +2067,20 @@ lists its blocked sessions."
            'wip-sessions)
           (setq line-num (+ line-num 2))
           (setq line-num (decknix--layout-render-feed-errors line-num width))
-          (setq line-num (decknix--layout-render-ship-queue
-                          line-num width (decknix--layout-current-ship-queue tree)))
+          (unless (and (fboundp 'deckmacs-sidebar-pipeline-read-feed)
+                       (deckmacs-sidebar-pipeline-read-feed))
+            (setq line-num (decknix--layout-render-ship-queue
+                            line-num width (decknix--layout-current-ship-queue tree))))
           (goto-char end)
           (setq line-num (+ line-num body-lines))
           (set-marker top nil)
           (set-marker end nil))))
     (when (fboundp 'deckmacs-sidebar-pipeline-read-feed)
       (when-let* ((pfeed (deckmacs-sidebar-pipeline-read-feed)))
-        (let* ((collapsed (decknix--layout-expanded-p "section:pipeline"))
+        (let* ((collapsed (decknix--layout-collapsed-p "section:pipeline"))
+               (done-open (decknix--layout-expanded-p "pipeline:done"))
                (ptxt (deckmacs-sidebar-pipeline-render-section
-                      pfeed (float-time) width collapsed)))
+                      pfeed (float-time) width collapsed done-open)))
           (unless (string-empty-p ptxt)
             (insert "\n" ptxt)
             (setq line-num (+ line-num 1 (length (split-string ptxt "\n" t)))))))))

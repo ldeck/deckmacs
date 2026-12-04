@@ -61,6 +61,21 @@
   :type 'integer
   :group 'deckmacs-sidebar-pipeline)
 
+(defcustom deckmacs-sidebar-pipeline-show-lanes-strip nil
+  "When non-nil, render the `lanes: ...' utilisation strip inside `Pipeline'.
+Off by default: the coordinator row and `Pipeline' header already summarise
+their configurations, and active/blocked items identify their role/lane on
+their own row."
+  :type 'boolean
+  :group 'deckmacs-sidebar-pipeline)
+
+(defcustom deckmacs-sidebar-pipeline-show-passive-prs nil
+  "When non-nil, include passive `pr.awaiting_review' PRs in `Pipeline'.
+Off by default so `Pipeline' focuses on items actively moving through or
+blocked in the event router (`WIP' already lists open PRs awaiting review)."
+  :type 'boolean
+  :group 'deckmacs-sidebar-pipeline)
+
 (defcustom deckmacs-sidebar-pipeline-nudge-template
   "[pipeline nudge] %s (%s) has been in stage `%s` for %s (%s). Please re-check live state and proceed or report what is blocking."
   "Format string `(KEY REPO#NUM STAGE AGE NEXT-ACTION)' for `deckmacs-sidebar-pipeline-nudge-lane'."
@@ -154,13 +169,22 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
           (push (format "%s:%d" short n) parts))))
     (string-join (nreverse parts) " ")))
 
+(defun deckmacs-sidebar-pipeline--visible-items (items)
+  "Filter ITEMS for display in `Pipeline'.  Pure."
+  (if deckmacs-sidebar-pipeline-show-passive-prs
+      items
+    (seq-remove (lambda (it)
+                  (and (equal (alist-get 'stage it) "waiting-human")
+                       (equal (alist-get 'last_event it) "pr.awaiting_review")))
+                items)))
+
 (defun deckmacs-sidebar-pipeline-header (feed now)
   "Return `(HEADER-TEXT . STALE-P)' for FEED at epoch NOW.  Pure."
   (let* ((updated (deckmacs-sidebar-pipeline--iso-epoch (alist-get 'updated feed)))
          (interval (or (alist-get 'interval_secs feed) 120))
          (age (and updated (max 0 (- now updated))))
          (stale (or (null age) (> age (* 2 interval))))
-         (items (alist-get 'items feed))
+         (items (deckmacs-sidebar-pipeline--visible-items (alist-get 'items feed)))
          (counts-str (deckmacs-sidebar-pipeline-summary-counts items))
          (base (format "Pipeline (%d%s)"
                        (length items)
@@ -240,6 +264,20 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
            (line (concat "  lanes: " (string-join chips " "))))
       (truncate-string-to-width line (max 24 (or width 48)) nil nil "…"))))
 
+(defun deckmacs-sidebar-pipeline--event-short (item)
+  "Return a compact action/reason tag for ITEM's `last_event', or nil.  Pure."
+  (pcase (alist-get 'last_event item)
+    ("kargo.prd_ready"          "prd⇢")
+    ("kargo.promoting"          "kargo")
+    ("kargo.dev_stg_reverify"   "reverify")
+    ("kargo.stage_failed"       "kargo✗")
+    ("pr.merge_ready"           "merge")
+    ("pr.changes_requested"     "changes")
+    ("pr.approved_with_comments" "threads")
+    ("pr.ci_red"                "ci✗")
+    ("pr.conflict"              "conflict")
+    (_ nil)))
+
 (defun deckmacs-sidebar-pipeline-format-item-row (item now width)
   "Render ITEM as 1 or 2 sidebar lines at epoch NOW fitted to WIDTH.  Pure."
   (let* ((stage (or (alist-get 'stage item) "detected"))
@@ -264,7 +302,8 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
                       role))
          (entered (deckmacs-sidebar-pipeline--iso-epoch (alist-get 'entered_stage_at item)))
          (age (if entered (deckmacs-sidebar-pipeline--format-age (- now entered)) "?"))
-         (trail (deckmacs-sidebar-pipeline-transition-trail item))
+         (trail (or (deckmacs-sidebar-pipeline-transition-trail item)
+                    (deckmacs-sidebar-pipeline--event-short item)))
          (right (concat (if trail (concat trail " ") "")
                         role-lane " " age))
          (avail (max 24 (or width 48)))
@@ -286,7 +325,7 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
                  'face (if (equal stage "blocked") 'error 'warning)))))
     (delq nil (list main sub))))
 
-(defun deckmacs-sidebar-pipeline-render-section (feed now width &optional collapsed)
+(defun deckmacs-sidebar-pipeline-render-section (feed now width &optional collapsed done-expanded)
   "Render the complete `Pipeline' section string for FEED at NOW and WIDTH.  Pure."
   (cond
    ((null feed) "")
@@ -300,35 +339,62 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
                                  'decknix-layout-expand-key "section:pipeline"
                                  'help-echo "TAB to fold/unfold Pipeline section"))
            (lanes-line (and (not collapsed)
+                            deckmacs-sidebar-pipeline-show-lanes-strip
                             (deckmacs-sidebar-pipeline-lanes-strip
                              (alist-get 'lanes feed) width)))
-           (items (alist-get 'items feed))
+           (items (deckmacs-sidebar-pipeline--visible-items (alist-get 'items feed)))
+           (active-items (seq-remove (lambda (i) (equal (alist-get 'stage i) "done")) items))
+           (done-items (seq-filter (lambda (i) (equal (alist-get 'stage i) "done")) items))
+           (done-count (length done-items))
+           (fold-done (and (> done-count 1) (not done-expanded)))
            (body-lines nil))
       (unless collapsed
         (when lanes-line
           (push (concat lanes-line "\n") body-lines))
-        (let ((done-seen 0)
-              (done-hidden 0))
-          (dolist (item items)
-            (let ((is-done (equal (alist-get 'stage item) "done")))
-              (if (and is-done (>= done-seen deckmacs-sidebar-pipeline-max-done-items))
-                  (setq done-hidden (1+ done-hidden))
-                (when is-done (setq done-seen (1+ done-seen)))
-                (dolist (line (deckmacs-sidebar-pipeline-format-item-row item now width))
-                  (push (concat (propertize line
-                                            'deckmacs-pipeline-item item
-                                            'decknix-hub-url (alist-get 'url (alist-get 'links item))
-                                            'help-echo (format "%s\nstage: %s (%s)\nnext: %s\nRET jump · o browse · i history · n nudge · p toggle rule"
-                                                               (or (alist-get 'title item) "")
-                                                               (or (alist-get 'stage item) "")
-                                                               (or (alist-get 'last_event item) "")
-                                                               (or (alist-get 'next_action item) "")))
-                                "\n")
-                        body-lines)))))
-          (when (> done-hidden 0)
-            (push (propertize (format "    … +%d more done (24h)\n" done-hidden)
-                              'face 'font-lock-comment-face)
-                  body-lines))))
+        (dolist (item active-items)
+          (dolist (line (deckmacs-sidebar-pipeline-format-item-row item now width))
+            (push (concat (propertize line
+                                      'deckmacs-pipeline-item item
+                                      'decknix-hub-url (alist-get 'url (alist-get 'links item))
+                                      'help-echo (format "%s\nstage: %s (%s)\nnext: %s\nRET jump · o browse · i history · n nudge · p toggle rule"
+                                                         (or (alist-get 'title item) "")
+                                                         (or (alist-get 'stage item) "")
+                                                         (or (alist-get 'last_event item) "")
+                                                         (or (alist-get 'next_action item) "")))
+                          "\n")
+                  body-lines)))
+        (cond
+         (fold-done
+          (push (propertize (format "  ▸ ✓ %d shipped (24h)\n" done-count)
+                            'face 'font-lock-comment-face
+                            'decknix-layout-expand-key "pipeline:done"
+                            'help-echo "TAB to expand shipped items from the last 24h")
+                body-lines))
+         ((> done-count 0)
+          (when (> done-count 1)
+            (push (propertize (format "  ▾ ✓ %d shipped (24h)\n" done-count)
+                              'face 'font-lock-comment-face
+                              'decknix-layout-expand-key "pipeline:done"
+                              'help-echo "TAB to fold shipped items")
+                  body-lines))
+          (let ((shown (seq-take done-items deckmacs-sidebar-pipeline-max-done-items))
+                (hidden (max 0 (- done-count deckmacs-sidebar-pipeline-max-done-items))))
+            (dolist (item shown)
+              (dolist (line (deckmacs-sidebar-pipeline-format-item-row item now width))
+                (push (concat (propertize line
+                                          'deckmacs-pipeline-item item
+                                          'decknix-hub-url (alist-get 'url (alist-get 'links item))
+                                          'help-echo (format "%s\nstage: %s (%s)\nnext: %s\nRET jump · o browse · i history · n nudge · p toggle rule"
+                                                             (or (alist-get 'title item) "")
+                                                             (or (alist-get 'stage item) "")
+                                                             (or (alist-get 'last_event item) "")
+                                                             (or (alist-get 'next_action item) "")))
+                              "\n")
+                      body-lines)))
+            (when (> hidden 0)
+              (push (propertize (format "    … +%d more done (24h)\n" hidden)
+                                'face 'font-lock-comment-face)
+                    body-lines))))))
       (concat hdr-line (string-join (nreverse body-lines) ""))))))
 
 ;; ── Interactive Row Actions ──────────────────────────────────────────
