@@ -35,6 +35,12 @@
   :type 'file
   :group 'deckmacs-token-usage)
 
+(defcustom deckmacs-token-usage-llm-confidence-file
+  (expand-file-name "~/.config/decknix/hub/llm-confidence.json")
+  "Feed file written atomically by `decknix llm harvest | eval-record'."
+  :type 'file
+  :group 'deckmacs-token-usage)
+
 (defcustom deckmacs-token-usage-ttl 300
   "Seconds before the cached token breakdown is refreshed in the background."
   :type 'integer
@@ -42,6 +48,9 @@
 
 (defvar deckmacs-token-usage--cache nil
   "In-memory parsed plist from `deckmacs-token-usage-cache-file'.")
+
+(defvar deckmacs-token-usage--llm-cache nil
+  "Cons `(MTIME . PARSED)' for `deckmacs-token-usage-llm-confidence-file'.")
 
 (defvar deckmacs-token-usage--last-fetch 0.0
   "`float-time' when the breakdown cache was last read or refreshed.")
@@ -63,8 +72,8 @@
                  (cons #xf1a0 "#7aa2f7")) ;  Google/Vertex
                 ((string-match-p "antigravity\\|agy" k)
                  (cons #xf135 "#bb9af7")) ;  rocket/Antigravity
-                ((string-match-p "local\\|llama\\|ollama" k)
-                 (cons #xf233 "#9ece6a")) ;  server/Local
+                ((string-match-p "decknix\\|local\\|llama\\|ollama" k)
+                 (cons #xf233 "#9ece6a")) ;  server/Local LLM
                 (t
                  (cons #x273b "#7dcfff"))))
          (ch (string (car spec)))
@@ -87,6 +96,8 @@
       (if (string-match-p "codex" l) "plus · pi" p))
      ((and (string-match-p "vertex" l) (string-empty-p p))
       "adc · pi")
+     ((and (string-match-p "decknix\\|local" l) (string-empty-p p))
+      "local · v0")
      (t p))))
 
 (defun deckmacs-token-usage-format-tokens (n)
@@ -278,56 +289,126 @@ os.replace(tmp_path, out_path)
                     items)
       items)))
 
-(defun deckmacs-token-usage-augment-accounts (accounts)
-  "Ensure ACCOUNTS includes a `vertex' entry when Vertex AI usage is present."
-  (let ((has-vertex (seq-some (lambda (a)
-                                (string-equal-ignore-case (or (alist-get 'label a) "") "vertex"))
-                              accounts))
-        (vertex-items (deckmacs-token-usage-items "vertex")))
-    (if (or has-vertex (null vertex-items))
-        accounts
-      (let* ((tok24 (apply #'+ (mapcar (lambda (i) (or (alist-get 'tokens_24h i) 0)) vertex-items)))
-             (tok7  (apply #'+ (mapcar (lambda (i) (or (alist-get 'tokens_7d i) 0)) vertex-items)))
-             (synthetic
-              `((provider . "google-vertex")
-                (label . "vertex")
-                (plan . "adc · pi")
-                (synthetic_summary . ,(format "24h %s · 7d %s"
-                                              (deckmacs-token-usage-format-tokens tok24)
-                                              (deckmacs-token-usage-format-tokens tok7)))
-                (windows . nil)
-                (limit_reached . nil))))
-        (append accounts (list synthetic))))))
+(defun deckmacs-token-usage-read-llm-confidence (&optional file)
+  "Read and mtime-cache `~/.config/decknix/hub/llm-confidence.json', or nil."
+  (let ((path (or file deckmacs-token-usage-llm-confidence-file)))
+    (when (file-readable-p path)
+      (let* ((attrs (file-attributes path))
+             (mtime (and attrs (file-attribute-modification-time attrs))))
+        (if (and deckmacs-token-usage--llm-cache
+                 (equal mtime (car deckmacs-token-usage--llm-cache)))
+            (cdr deckmacs-token-usage--llm-cache)
+          (let ((parsed (ignore-errors
+                          (with-temp-buffer
+                            (insert-file-contents path)
+                            (json-parse-buffer :object-type 'alist :array-type 'list
+                                               :null-object nil :false-object nil)))))
+            (setq deckmacs-token-usage--llm-cache (cons mtime parsed))
+            parsed))))))
 
-(defun deckmacs-token-usage-sidebar-subrows (label width)
+(defun deckmacs-token-usage-llm-summary-string (llm-feed)
+  "Format right-hand sidebar summary string for LLM-FEED.  Pure."
+  (let* ((tok24 (or (alist-get 'tokens_offloaded_24h llm-feed) 0))
+         (corpus (alist-get 'corpus llm-feed))
+         (total-ex (or (alist-get 'total_examples corpus) 0))
+         (tasks (alist-get 'tasks llm-feed))
+         (confs (delq nil (mapcar (lambda (t0) (alist-get 'confidence_pct t0)) tasks)))
+         (avg-conf (when confs (/ (apply #'+ confs) (float (length confs)))))
+         (ready-n (seq-count (lambda (t0) (member (alist-get 'mode t0) '("ready" "active"))) tasks)))
+    (cond
+     ((and (> tok24 0) avg-conf)
+      (format "24h %s · %.0f%% conf" (deckmacs-token-usage-format-tokens tok24) avg-conf))
+     (avg-conf
+      (format "%d ex · %.0f%% conf%s"
+              total-ex avg-conf
+              (if (> ready-n 0) (format " (%d ready)" ready-n) "")))
+     (t
+      (format "%d ex · shadow" total-ex)))))
+
+(defun deckmacs-token-usage-augment-accounts (accounts &optional llm-feed)
+  "Ensure ACCOUNTS includes `vertex' and `decknix' local LLM entries when present."
+  (let* ((has-vertex (seq-some (lambda (a)
+                                 (string-equal-ignore-case (or (alist-get 'label a) "") "vertex"))
+                               accounts))
+         (vertex-items (deckmacs-token-usage-items "vertex"))
+         (out (if (or has-vertex (null vertex-items))
+                  accounts
+                (let* ((tok24 (apply #'+ (mapcar (lambda (i) (or (alist-get 'tokens_24h i) 0)) vertex-items)))
+                       (tok7  (apply #'+ (mapcar (lambda (i) (or (alist-get 'tokens_7d i) 0)) vertex-items)))
+                       (synthetic
+                        `((provider . "google-vertex")
+                          (label . "vertex")
+                          (plan . "adc · pi")
+                          (synthetic_summary . ,(format "24h %s · 7d %s"
+                                                        (deckmacs-token-usage-format-tokens tok24)
+                                                        (deckmacs-token-usage-format-tokens tok7)))
+                          (windows . nil)
+                          (limit_reached . nil))))
+                  (append accounts (list synthetic)))))
+         (has-local (seq-some (lambda (a)
+                                (string-equal-ignore-case (or (alist-get 'label a) "") "decknix"))
+                              out))
+         (llm (or llm-feed (deckmacs-token-usage-read-llm-confidence))))
+    (if (or has-local (null llm))
+        out
+      (append out
+              (list `((provider . "local-llm")
+                      (label . "decknix")
+                      (plan . "local · v0")
+                      (synthetic_summary . ,(deckmacs-token-usage-llm-summary-string llm))
+                      (windows . nil)
+                      (limit_reached . nil)))))))
+
+(defun deckmacs-token-usage-sidebar-subrows (label width &optional llm-feed)
   "Return compact indented breakdown lines for account LABEL fitted to WIDTH.  Pure on cache."
-  (let ((items (deckmacs-token-usage-items label)))
-    (if (null items)
-        (list (propertize "     ↳ (no recent local turns recorded)" 'face 'font-lock-comment-face))
-      (mapcar
-       (lambda (i)
-         (let* ((harness (or (alist-get 'harness i) "?"))
-                (model (deckmacs-token-usage-short-model (alist-get 'model i)))
-                (think (or (alist-get 'thinking i) "std"))
-                (t24 (or (alist-get 'turns_24h i) 0))
-                (tok24 (or (alist-get 'tokens_24h i) 0))
-                (t7 (or (alist-get 'turns_7d i) 0))
-                (tok7 (or (alist-get 'tokens_7d i) 0))
-                (left (format "     ↳ %s · %s (%s)"
-                              harness model
-                              (if (equal think "standard") "std" think)))
-                (right (if (> tok24 0)
-                           (format "24h %dt %s" t24 (deckmacs-token-usage-format-tokens tok24))
-                         (format "7d %dt %s" t7 (deckmacs-token-usage-format-tokens tok7))))
-                (avail (max 24 (or width 48)))
-                (max-left (max 10 (- avail (string-width right) 1)))
-                (ltrunc (if (> (string-width left) max-left)
-                            (concat (truncate-string-to-width left (1- max-left)) "…")
-                          left))
-                (pad (max 1 (- avail (string-width ltrunc) (string-width right)))))
-           (propertize (concat ltrunc (make-string pad ?\s) right)
-                       'face 'font-lock-comment-face)))
-       (seq-take items 5)))))
+  (if (string-equal-ignore-case (or label "") "decknix")
+      (let* ((llm (or llm-feed (deckmacs-token-usage-read-llm-confidence)))
+             (tasks (alist-get 'tasks llm))
+             (avail (max 24 (or width 48))))
+        (if (null tasks)
+            (list (propertize "     ↳ run `decknix llm harvest' to seed corpus" 'face 'font-lock-comment-face))
+          (mapcar
+           (lambda (tk)
+             (let* ((name (or (alist-get 'name tk) "?"))
+                    (mode (or (alist-get 'mode tk) "shadow"))
+                    (ex (or (alist-get 'examples tk) 0))
+                    (conf (alist-get 'confidence_pct tk))
+                    (samp (or (alist-get 'samples tk) 0))
+                    (left (format "     ↳ %s [%s]" name mode))
+                    (right (if conf
+                               (format "%.0f%% (%d) · %d ex" conf samp ex)
+                             (format "%d ex" ex)))
+                    (pad (max 1 (- avail (string-width left) (string-width right)))))
+               (propertize (concat left (make-string pad ?\s) right)
+                           'face (if (member mode '("ready" "active")) 'success 'font-lock-comment-face))))
+           tasks)))
+    (let ((items (deckmacs-token-usage-items label)))
+      (if (null items)
+          (list (propertize "     ↳ (no recent local turns recorded)" 'face 'font-lock-comment-face))
+        (mapcar
+         (lambda (i)
+           (let* ((harness (or (alist-get 'harness i) "?"))
+                  (model (deckmacs-token-usage-short-model (alist-get 'model i)))
+                  (think (or (alist-get 'thinking i) "std"))
+                  (t24 (or (alist-get 'turns_24h i) 0))
+                  (tok24 (or (alist-get 'tokens_24h i) 0))
+                  (t7 (or (alist-get 'turns_7d i) 0))
+                  (tok7 (or (alist-get 'tokens_7d i) 0))
+                  (left (format "     ↳ %s · %s (%s)"
+                                harness model
+                                (if (equal think "standard") "std" think)))
+                  (right (if (> tok24 0)
+                             (format "24h %dt %s" t24 (deckmacs-token-usage-format-tokens tok24))
+                           (format "7d %dt %s" t7 (deckmacs-token-usage-format-tokens tok7))))
+                  (avail (max 24 (or width 48)))
+                  (max-left (max 10 (- avail (string-width right) 1)))
+                  (ltrunc (if (> (string-width left) max-left)
+                              (concat (truncate-string-to-width left (1- max-left)) "…")
+                            left))
+                  (pad (max 1 (- avail (string-width ltrunc) (string-width right)))))
+             (propertize (concat ltrunc (make-string pad ?\s) right)
+                         'face 'font-lock-comment-face)))
+         (seq-take items 5))))))
 
 ;; ── Interactive `*Token Usage*' Buffer ───────────────────────────────
 
