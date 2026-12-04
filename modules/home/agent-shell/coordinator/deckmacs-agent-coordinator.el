@@ -99,6 +99,9 @@ Nil means unbounded dynamic scaling."
   "Non-nil when `deckmacs-coordinator-mode' was explicitly turned off in this buffer.")
 
 ;; Forward declarations
+(defvar shell-maker--busy)
+(defvar decknix--agent-turn-automated-sender)
+(defvar decknix--agent-turn-auto-updates-count)
 (declare-function agent-shell-buffers "agent-shell" ())
 (declare-function decknix--agent-tags-for-buffer "decknix-agent-tags-read" (buffer))
 (declare-function decknix--header-update "decknix-agent-header" ())
@@ -201,8 +204,10 @@ Nil means unbounded dynamic scaling."
                       (not deckmacs-coordinator--explicitly-disabled)
                       (deckmacs-coordinator--tagged-p buf))))
       (with-current-buffer buf
-        (setq deckmacs-coordinator-mode t)
-        (deckmacs-coordinator-engine-mode 1)))))
+        (setq deckmacs-coordinator-mode t
+              deckmacs-coordinator-quiet-mode deckmacs-coordinator-quiet-default)
+        (deckmacs-coordinator-engine-mode 1)
+        (run-with-idle-timer 0 nil #'deckmacs-coordinator-quiet-refresh buf)))))
 
 (defun deckmacs-coordinator-buffer-p (&optional buffer)
   "Return non-nil when `deckmacs-coordinator-mode' is active in BUFFER.
@@ -331,10 +336,29 @@ Each entry is `(:buffer BUF :name STR :code STR :status STR :engine STR :tags LI
     (cond
      ((deckmacs-coordinator-buffer-p buf)
       (let* ((lanes (deckmacs-coordinator-lanes-for buf))
-             (summary (deckmacs-coordinator-engine-summary buf (length lanes))))
-        (propertize (format "👑 COORD [%s]" summary)
-                    'face 'deckmacs-coordinator-badge-face
-                    'help-echo "Coordinator mode active (C-c s M toggle · C-c s J jump lane · C-c s T tile lanes · C-c s E engine pool · C-c s m message log)")))
+             (summary (deckmacs-coordinator-engine-summary buf (length lanes)))
+             (auto-in-flight (and (boundp 'decknix--agent-turn-automated-sender)
+                                  (buffer-local-value 'decknix--agent-turn-automated-sender buf)))
+             (auto-count (or (and (boundp 'decknix--agent-turn-auto-updates-count)
+                                  (buffer-local-value 'decknix--agent-turn-auto-updates-count buf))
+                             0))
+             (quiet-on (buffer-local-value 'deckmacs-coordinator-quiet-mode buf))
+             (activity
+              (cond
+               (auto-in-flight
+                (propertize (format " · ⛓ %s…" auto-in-flight)
+                            'face '(:foreground "#7dcfff" :weight bold)))
+               ((> auto-count 0)
+                (propertize (format " · ⛓ %d auto%s"
+                                    auto-count
+                                    (if quiet-on " (C-c s z)" ""))
+                            'face 'font-lock-comment-face))
+               (t ""))))
+        (concat
+         (propertize (format "👑 COORD [%s]" summary)
+                     'face 'deckmacs-coordinator-badge-face
+                     'help-echo "Coordinator mode active (C-c s M toggle · C-c s z quiet fold · C-c s J jump lane · C-c s T tile lanes · C-c s E engine pool · C-c s m message log)")
+         activity)))
      (t
       (let* ((tags (and (fboundp 'decknix--agent-tags-for-buffer)
                         (ignore-errors (decknix--agent-tags-for-buffer buf))))
@@ -695,11 +719,298 @@ Returns `(:queued LIST :history LIST)'."
     (pop-to-buffer buf)
     buf))
 
+;; ── Quiet Coordinator Mode: In-Buffer Folding of Automated Chatter ───
+
+(defface deckmacs-coordinator-auto-fold-face
+  '((t :inherit font-lock-comment-face :box (:line-width (-1 . -1) :color "#3b4261")))
+  "Face for folded automated inter-agent turn chips in a coordinator buffer."
+  :group 'deckmacs-coordinator)
+
+(defface deckmacs-coordinator-auto-escalated-face
+  '((t :foreground "#e0af68" :weight semi-bold))
+  "Face for the folded trigger prefix above an escalated human-facing summary."
+  :group 'deckmacs-coordinator)
+
+(defcustom deckmacs-coordinator-quiet-default t
+  "When non-nil, enable quiet folding of automated lane/router turns in coordinator buffers."
+  :type 'boolean
+  :group 'deckmacs-coordinator)
+
+(defvar-local deckmacs-coordinator-quiet-mode nil
+  "When non-nil, automated inter-agent turns in this coordinator buffer are folded.")
+
+(defvar-local deckmacs-coordinator--expanded-ids nil
+  "List of automated turn/cluster keys manually expanded by the user.")
+
+(defconst deckmacs-coordinator--prompt-regexp
+  "^[A-Za-z0-9._-]+> "
+  "Regexp matching the start of any agent-shell prompt line.")
+
+(defconst deckmacs-coordinator--auto-prompt-regexp
+  "^[A-Za-z0-9._-]+> \\[decknix \\(?:message\\|spawn\\) \\([0-9a-f]+\\) from \\([^];\n]+\\)"
+  "Regexp matching the start of an automated `[decknix message/spawn ...]' turn.")
+
+(defun deckmacs-coordinator--clean-sender (raw)
+  "Normalise RAW sender from `[decknix message ... from RAW]' into a short label.  Pure."
+  (let ((s (string-trim (or raw "auto"))))
+    (cond
+     ((string-match "\\(lane-[0-9]+\\)" s) (match-string 1 s))
+     ((string-match-p "outside process" s) "router")
+     (t (replace-regexp-in-string "\\`\\*\\(?:Claude\\|Pi\\|Auggie\\): \\|\\*\\'" "" s)))))
+
+(defun deckmacs-coordinator--turn-significant-p (text)
+  "Return non-nil when automated turn TEXT escalates a decision/question to the human.  Pure."
+  (let ((case-fold-search t))
+    (and (not (string-match-p "\\[auto-handled\\]" text))
+         (or (string-match-p "^CHOOSE ONE\\b" text)
+             (string-match-p "\\bNEEDS YOU\\b" text)
+             (string-match-p "Reply with the number" text)
+             (string-match-p "awaiting human approval" text))
+         t)))
+
+(defun deckmacs-coordinator--extract-summary (text sender)
+  "Extract a compact 1-line digest from automated turn TEXT sent by SENDER.  Pure."
+  (let ((clean
+         (cond
+          ((string-match "\\[auto-handled\\][ \t]*\\([^\n]+\\)" text)
+           (match-string 1 text))
+          ((string-match "\\[router:[ \t]*\\([^]\n]+\\)\\][ \t]*\\([^\n]+\\)" text)
+           (format "%s: %s" (match-string 1 text) (match-string 2 text)))
+          ((string-match "\\[decknix lane receipt\\][ \t]*\\([^\n]+\\)" text)
+           (match-string 1 text))
+          ((string-match "^\\[decknix [^]\n]+\\]\n\\([^\n]+\\)" text)
+           (match-string 1 text))
+          (t (format "update from %s" sender)))))
+    (truncate-string-to-width (string-trim (replace-regexp-in-string "[ \t\n]+" " " clean))
+                              54 nil nil "…")))
+
+(defun deckmacs-coordinator--significant-body-start (start end)
+  "Find buffer position where the coordinator's human-facing reply begins inside START..END.
+Returns position right after the last fenced/tool block (or incoming prompt), or nil."
+  (save-excursion
+    (goto-char end)
+    (let ((last-fence (and (re-search-backward "^```[ \t]*$" start t)
+                           (line-end-position)))
+          (choose-pos (progn
+                        (goto-char start)
+                        (when (re-search-forward "^CHOOSE ONE\\b\\|\\bNEEDS YOU\\b" end t)
+                          (match-beginning 0)))))
+      (cond
+       ((and last-fence (< last-fence end)
+             (or (null choose-pos) (< last-fence choose-pos)))
+        (goto-char last-fence)
+        (forward-line 1)
+        (skip-chars-forward " \t\n")
+        (and (< (point) end) (point)))
+       (t
+        ;; Skip past the incoming `[decknix message ...]' paragraph
+        (goto-char start)
+        (if (re-search-forward "\n\n" end t)
+            (progn (skip-chars-forward " \t\n") (and (< (point) end) (point)))
+          nil))))))
+
+(defun deckmacs-coordinator--scan-auto-turns (&optional buffer)
+  "Scan BUFFER for completed automated turns.
+Returns a list of plists `(:id :sender :start :end :body-start :tools :significant :summary)'."
+  (with-current-buffer (or buffer (current-buffer))
+    (save-excursion
+      (goto-char (point-min))
+      (let ((turns nil))
+        (while (re-search-forward deckmacs-coordinator--auto-prompt-regexp nil t)
+          (let* ((tstart (line-beginning-position))
+                 (id (match-string-no-properties 1))
+                 (sender (deckmacs-coordinator--clean-sender (match-string-no-properties 2)))
+                 (search-from (line-end-position))
+                 (next-prompt (save-excursion
+                                (goto-char search-from)
+                                (when (re-search-forward deckmacs-coordinator--prompt-regexp nil t)
+                                  (line-beginning-position))))
+                 (tend (or next-prompt (point-max))))
+            ;; Only fold completed turns (or if a subsequent prompt exists, or idle)
+            (when (or next-prompt (not (bound-and-true-p shell-maker--busy)))
+              (let* ((txt (buffer-substring-no-properties tstart tend))
+                     (tools (let ((cnt 0) (pos 0))
+                              (while (string-match "^▶ " txt pos)
+                                (setq cnt (1+ cnt) pos (match-end 0)))
+                              cnt))
+                     (sig (deckmacs-coordinator--turn-significant-p txt))
+                     (bstart (and sig (deckmacs-coordinator--significant-body-start tstart tend)))
+                     (summary (deckmacs-coordinator--extract-summary txt sender)))
+                (push (list :id id
+                            :sender sender
+                            :start tstart
+                            :end tend
+                            :body-start bstart
+                            :tools tools
+                            :significant sig
+                            :summary summary)
+                      turns)))
+            (goto-char (max (1+ search-from) tend))))
+        (nreverse turns)))))
+
+(defun deckmacs-coordinator--cluster-auto-turns (turns)
+  "Group consecutive routine turns in TURNS into clusters; keep significant turns standalone.  Pure."
+  (let ((out nil)
+        (cur-routine nil))
+    (cl-flet ((flush-routine ()
+                (when cur-routine
+                  (let ((group (nreverse cur-routine)))
+                    (push (list :kind 'routine
+                                :id (plist-get (car group) :id)
+                                :start (plist-get (car group) :start)
+                                :end (plist-get (car (last group)) :end)
+                                :turns group)
+                          out))
+                  (setq cur-routine nil))))
+      (dolist (tk turns)
+        (let* ((prev-end (and cur-routine (plist-get (car cur-routine) :end)))
+               (adjacent (and prev-end (<= (abs (- (plist-get tk :start) prev-end)) 2))))
+          (if (plist-get tk :significant)
+              (progn
+                (flush-routine)
+                (push (list :kind 'significant
+                            :id (plist-get tk :id)
+                            :start (plist-get tk :start)
+                            :end (or (plist-get tk :body-start) (plist-get tk :end))
+                            :turns (list tk))
+                      out))
+            (unless adjacent
+              (flush-routine))
+            (push tk cur-routine))))
+      (flush-routine))
+    (nreverse out)))
+
+(defun deckmacs-coordinator--fold-label (cluster)
+  "Return the compact 1-line display string for folded CLUSTER.  Pure."
+  (let* ((kind (plist-get cluster :kind))
+         (turns (plist-get cluster :turns))
+         (n (length turns))
+         (tools (apply #'+ (mapcar (lambda (tk) (or (plist-get tk :tools) 0)) turns)))
+         (tool-str (if (> tools 0) (format " · %d tool%s" tools (if (= tools 1) "" "s")) "")))
+    (cond
+     ((eq kind 'significant)
+      (let* ((tk (car turns))
+             (sender (plist-get tk :sender))
+             (sum (plist-get tk :summary)))
+        (propertize
+         (format "▸ ⛓ triggered by %s (%s%s)  [TAB details]\n" sender sum tool-str)
+         'face 'deckmacs-coordinator-auto-escalated-face)))
+     ((= n 1)
+      (let* ((tk (car turns))
+             (sender (plist-get tk :sender))
+             (sum (plist-get tk :summary)))
+        (propertize
+         (format "▸ ⛓ %s → coord: %s%s  [TAB expand]\n" sender sum tool-str)
+         'face 'deckmacs-coordinator-auto-fold-face)))
+     (t
+      (let ((senders (delete-dups (mapcar (lambda (tk) (plist-get tk :sender)) turns))))
+        (propertize
+         (format "▸ ⛓ %d automated turns (%s%s)  [TAB expand · C-c s m log]\n"
+                 n (string-join (seq-take senders 4) ", ") tool-str)
+         'face 'deckmacs-coordinator-auto-fold-face))))))
+
+(defun deckmacs-coordinator--clear-quiet-overlays (&optional buffer)
+  "Remove all quiet-folding overlays in BUFFER."
+  (with-current-buffer (or buffer (current-buffer))
+    (remove-overlays (point-min) (point-max) 'deckmacs-coordinator-fold t)))
+
+(defun deckmacs-coordinator--apply-overlay-state (ov expanded)
+  "Show or hide overlay OV according to EXPANDED."
+  (let ((label (overlay-get ov 'deckmacs-fold-label)))
+    (overlay-put ov 'deckmacs-expanded expanded)
+    (if expanded
+        (progn
+          (overlay-put ov 'display nil)
+          (overlay-put ov 'before-string
+                       (propertize "▾ ⛓ automated turn (TAB to collapse)\n"
+                                   'face 'font-lock-comment-face)))
+      (overlay-put ov 'before-string nil)
+      (overlay-put ov 'display label))))
+
+(defvar deckmacs-coordinator-fold-overlay-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mouse-1] #'deckmacs-coordinator-quiet-toggle-at-mouse)
+    (define-key map (kbd "RET") #'deckmacs-coordinator-quiet-toggle-at-point)
+    map)
+  "Keymap active on folded automated-turn overlays.")
+
+(defun deckmacs-coordinator-quiet-toggle-at-mouse (event)
+  "Toggle the folded automated-turn overlay clicked by mouse EVENT."
+  (interactive "e")
+  (mouse-set-point event)
+  (deckmacs-coordinator-quiet-toggle-at-point))
+
+;;;###autoload
+(defun deckmacs-coordinator-quiet-toggle-at-point ()
+  "Toggle expansion of any coordinator automated-turn overlay at point.
+Returns non-nil if an overlay was toggled, nil otherwise."
+  (interactive)
+  (let ((ov (seq-find (lambda (o) (overlay-get o 'deckmacs-coordinator-fold))
+                      (overlays-at (point)))))
+    (when ov
+      (let* ((id (overlay-get ov 'deckmacs-fold-id))
+             (now-exp (not (overlay-get ov 'deckmacs-expanded))))
+        (if now-exp
+            (cl-pushnew id deckmacs-coordinator--expanded-ids :test #'equal)
+          (setq deckmacs-coordinator--expanded-ids
+                (delete id deckmacs-coordinator--expanded-ids)))
+        (deckmacs-coordinator--apply-overlay-state ov now-exp)
+        t))))
+
+;;;###autoload
+(defun deckmacs-coordinator-quiet-refresh (&optional buffer)
+  "Apply or clear quiet automated-turn folding overlays in coordinator BUFFER."
+  (interactive)
+  (let ((buf (or buffer (current-buffer))))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (deckmacs-coordinator--clear-quiet-overlays buf)
+        (when (and deckmacs-coordinator-quiet-mode
+                   (deckmacs-coordinator-buffer-p buf))
+          (let* ((turns (deckmacs-coordinator--scan-auto-turns buf))
+                 (clusters (deckmacs-coordinator--cluster-auto-turns turns)))
+            (dolist (cl clusters)
+              (let ((s (plist-get cl :start))
+                    (e (plist-get cl :end))
+                    (id (plist-get cl :id)))
+                (when (and s e (< s e))
+                  (let ((ov (make-overlay s e buf t nil))
+                        (label (deckmacs-coordinator--fold-label cl))
+                        (exp (member id deckmacs-coordinator--expanded-ids)))
+                    (overlay-put ov 'deckmacs-coordinator-fold t)
+                    (overlay-put ov 'deckmacs-fold-id id)
+                    (overlay-put ov 'deckmacs-fold-label label)
+                    (overlay-put ov 'keymap deckmacs-coordinator-fold-overlay-map)
+                    (overlay-put ov 'mouse-face 'highlight)
+                    (overlay-put ov 'help-echo "TAB or click to expand/collapse automated coordinator turn; C-c s z toggles all; C-c s m opens message log")
+                    (deckmacs-coordinator--apply-overlay-state ov exp)))))))))))
+
+;;;###autoload
+(defun deckmacs-coordinator-toggle-quiet ()
+  "Toggle quiet folding of automated lane/router turns in this coordinator buffer."
+  (interactive)
+  (setq deckmacs-coordinator-quiet-mode (not deckmacs-coordinator-quiet-mode))
+  (deckmacs-coordinator-quiet-refresh (current-buffer))
+  (when (fboundp 'decknix--header-update)
+    (ignore-errors (decknix--header-update)))
+  (message "Coordinator quiet mode: %s"
+           (if deckmacs-coordinator-quiet-mode "ON (automated turns folded)" "OFF (showing all turns)")))
+
+(defun deckmacs-coordinator--on-turn-settled ()
+  "Hook for `decknix-agent-turn-settled-hook': refresh quiet folding & header in coordinators."
+  (when (deckmacs-coordinator-buffer-p (current-buffer))
+    (deckmacs-coordinator-quiet-refresh (current-buffer))
+    (when (fboundp 'decknix--header-update)
+      (ignore-errors (decknix--header-update)))))
+
+(add-hook 'decknix-agent-turn-settled-hook #'deckmacs-coordinator--on-turn-settled)
+
 ;; ── Coordinator Minor Mode Definition ────────────────────────────────
 
 (defvar deckmacs-coordinator-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "C-c s M") #'deckmacs-coordinator-mode)
+    (define-key map (kbd "C-c s z") #'deckmacs-coordinator-toggle-quiet)
     (define-key map (kbd "C-c s J") #'deckmacs-coordinator-jump-to-lane)
     (define-key map (kbd "C-c s T") #'deckmacs-coordinator-tile-lanes)
     (define-key map (kbd "C-c s E") #'deckmacs-coordinator-engine-configure)
@@ -713,14 +1024,18 @@ Returns `(:queued LIST :history LIST)'."
   "Toggle Coordinator mode on the current `agent-shell' session buffer.
 When enabled, this session acts as a coordinator in the sidebar and header
 line, with an accompanying `deckmacs-coordinator-engine-mode' governing its
-engine pool and cylinder cap."
+engine pool and cylinder cap, and quiet folding of automated lane chatter."
   :lighter " Coord"
   :keymap deckmacs-coordinator-mode-map
   (if deckmacs-coordinator-mode
       (progn
         (setq deckmacs-coordinator--explicitly-disabled nil)
-        (deckmacs-coordinator-engine-mode 1))
+        (setq deckmacs-coordinator-quiet-mode deckmacs-coordinator-quiet-default)
+        (deckmacs-coordinator-engine-mode 1)
+        (deckmacs-coordinator-quiet-refresh (current-buffer)))
     (setq deckmacs-coordinator--explicitly-disabled t)
+    (setq deckmacs-coordinator-quiet-mode nil)
+    (deckmacs-coordinator--clear-quiet-overlays (current-buffer))
     (deckmacs-coordinator-engine-mode -1))
   (when (fboundp 'decknix--header-update)
     (ignore-errors (decknix--header-update)))

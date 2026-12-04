@@ -455,6 +455,32 @@ that is `asking' actually asked without reading its buffer.")
 (defvar-local decknix--agent-turn-unprompted-seen nil
   "The message tail when the unprompted timer was armed, compared with `eq'.")
 
+(defvar-local decknix--agent-turn-automated-sender nil
+  "Short sender label when the current turn was started by `[decknix message/spawn ...]'.")
+
+(defvar-local decknix--agent-turn-preserved-human-ask nil
+  "Cons `(QUESTION . CLOSING-TEXT)' preserved when a routine automated turn interrupts an unanswered human ask.")
+
+(defvar-local decknix--agent-turn-auto-updates-count 0
+  "Number of routine automated turns completed since the last human prompt.")
+
+(defun decknix--agent-turn-parse-auto-sender (prompt)
+  "Return short sender label if PROMPT starts with `[decknix message/spawn ...]', else nil.  Pure."
+  (when (and (stringp prompt)
+             (string-match "\\`[ \t\n]*\\[decknix \\(?:message\\|spawn\\) [0-9a-f]+ from \\([^];\n]+\\)" prompt))
+    (let ((raw (string-trim (match-string 1 prompt))))
+      (cond
+       ((string-match "\\(lane-[0-9]+\\)" raw) (match-string 1 raw))
+       ((string-match-p "outside process" raw) "router")
+       (t (replace-regexp-in-string "\\`\\*\\(?:Claude\\|Pi\\|Auggie\\): \\|\\*\\'" "" raw))))))
+
+(defun decknix--agent-turn-auto-handled-p (text)
+  "Return non-nil when closing TEXT is explicitly marked `[auto-handled]'.  Pure."
+  (and (stringp text)
+       (let ((case-fold-search t))
+         (string-match-p "\\[auto-handled\\]" text))
+       t))
+
 (defun decknix-agent-turn-closing-text (&optional buffer)
   "Return the closing text of BUFFER's last turn, or nil.  No I/O."
   (let ((buf (or buffer (current-buffer))))
@@ -662,20 +688,48 @@ Runs once per turn, so the question scan is off any hot path."
            (ignore-errors (decknix-session-assoc-end-turn)))
          (decknix--agent-turn-cancel-unprompted)
          (setq decknix--agent-turn-stop-reason (map-elt data :stop-reason))
-         (setq decknix--agent-turn-question
-               (decknix--agent-question-p decknix--agent-turn-message-tail))
-         (setq decknix--agent-turn-closing-text decknix--agent-turn-message-tail)
+         (let* ((tail decknix--agent-turn-message-tail)
+                (was-auto decknix--agent-turn-automated-sender)
+                (explicit-auto (decknix--agent-turn-auto-handled-p tail))
+                (asks-now (and (not explicit-auto)
+                               (decknix--agent-question-p tail))))
+           (if (and was-auto (not asks-now))
+               (progn
+                 (setq decknix--agent-turn-auto-updates-count
+                       (1+ (or decknix--agent-turn-auto-updates-count 0)))
+                 (if decknix--agent-turn-preserved-human-ask
+                     ;; Keep the unanswered human `CHOOSE ONE' / `asking' state alive
+                     ;; so a routine background receipt never silently clears it.
+                     (setq decknix--agent-turn-question (car decknix--agent-turn-preserved-human-ask)
+                           decknix--agent-turn-closing-text (cdr decknix--agent-turn-preserved-human-ask))
+                   (setq decknix--agent-turn-question nil
+                         decknix--agent-turn-closing-text tail)))
+             (setq decknix--agent-turn-question asks-now
+                   decknix--agent-turn-closing-text tail)
+             (when asks-now
+               (setq decknix--agent-turn-preserved-human-ask nil)))
+           (setq decknix--agent-turn-automated-sender nil))
          (setq decknix--agent-turn-ended t)
          (decknix--agent-turn-run-settled-hook)
          (setq decknix--agent-turn-message-tail nil))
         ('input-submitted
-         ;; Before the reset clears it: the closing text is the question
-         ;; this prompt answers.  A second reset in the same turn (an
-         ;; echoed user message) finds it gone and leaves the record.
-         (when decknix--agent-turn-closing-text
-           (setq decknix--agent-turn-answered
-                 (decknix-agent-turn-answered-gate
-                  decknix--agent-turn-closing-text (map-elt data :prompt))))
+         (let* ((prompt (map-elt data :prompt))
+                (auto-sender (decknix--agent-turn-parse-auto-sender prompt)))
+           (if auto-sender
+               (progn
+                 ;; Preserve an unanswered human question before resetting turn vars.
+                 (when (and decknix--agent-turn-question decknix--agent-turn-closing-text)
+                   (setq decknix--agent-turn-preserved-human-ask
+                         (cons decknix--agent-turn-question decknix--agent-turn-closing-text)))
+                 (setq decknix--agent-turn-automated-sender auto-sender))
+             ;; Human replied: clear preserved ask and reset auto-update counter.
+             (when decknix--agent-turn-closing-text
+               (setq decknix--agent-turn-answered
+                     (decknix-agent-turn-answered-gate
+                      decknix--agent-turn-closing-text prompt)))
+             (setq decknix--agent-turn-automated-sender nil
+                   decknix--agent-turn-preserved-human-ask nil
+                   decknix--agent-turn-auto-updates-count 0)))
          (decknix-agent-turn-reset)
          (decknix--agent-turn-run-settled-hook))
         (_ nil)))))

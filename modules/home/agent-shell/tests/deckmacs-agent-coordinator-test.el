@@ -81,5 +81,51 @@
     (should (string-match-p "answered" text))
     (should (string-match-p "All tests green" text))))
 
+(ert-deftest deckmacs-coordinator-test-quiet-folding-clusters-and-preserves-escalations ()
+  "Quiet mode clusters consecutive routine automated turns and keeps escalated CHOOSE ONE visible."
+  (with-temp-buffer
+    (insert
+     "Claude> where are we at?\n"
+     "Here is the human progress report.\n\n"
+     "Claude> [decknix message a1b2c3d4 from *Claude: us/lane-01*]\n"
+     "[decknix lane receipt] US-227 merged.\n"
+     "▶ ✓ Command check jira\n"
+     "```console\nok\n```\n"
+     "[auto-handled] Recorded US-227 receipt.\n\n"
+     "Claude> [decknix message b2c3d4e5 from *Claude: us/lane-07*]\n"
+     "[decknix lane receipt] US-351 checked.\n"
+     "[auto-handled] Noted US-351 state.\n\n"
+     "Claude> [decknix message c3d4e5f6 from an outside process]\n"
+     "[router: kargo.prd_ready] nct-public-api#1051 ready for au-prd.\n"
+     "▶ ✓ Command verify kargo\n"
+     "```console\nhealthy\n```\n\n"
+     "nct-public-api#1051 is verified in au-stg and ready for au-prd.\n\n"
+     "CHOOSE ONE\n----------\n1. promote\n2. hold\nReply with the number.\n")
+    (deckmacs-coordinator-mode 1)
+    (let* ((ovs (seq-filter (lambda (o) (overlay-get o 'deckmacs-coordinator-fold))
+                            (overlays-in (point-min) (point-max))))
+           (sorted (sort ovs (lambda (a b) (< (overlay-start a) (overlay-start b))))))
+      ;; 2 overlays: 1 cluster for the two consecutive routine turns, 1 prefix-only for the escalated turn
+      (should (= 2 (length sorted)))
+      (should (string-match-p "2 automated turns (lane-01, lane-07 · 1 tool)"
+                              (substring-no-properties (overlay-get (nth 0 sorted) 'display))))
+      (should (string-match-p "triggered by router"
+                              (substring-no-properties (overlay-get (nth 1 sorted) 'display))))
+      ;; The escalated CHOOSE ONE text is NOT inside the second overlay (stays visible!)
+      (goto-char (point-min))
+      (search-forward "CHOOSE ONE")
+      (should (>= (match-beginning 0) (overlay-end (nth 1 sorted))))
+      ;; TAB on the first overlay expands it in place, and TAB again collapses it
+      (goto-char (overlay-start (nth 0 sorted)))
+      (should (deckmacs-coordinator-quiet-toggle-at-point))
+      (should-not (overlay-get (nth 0 sorted) 'display))
+      (should (deckmacs-coordinator-quiet-toggle-at-point))
+      (should (overlay-get (nth 0 sorted) 'display))
+      ;; `C-c s z' toggles quiet mode off and removes all overlays
+      (deckmacs-coordinator-toggle-quiet)
+      (should-not deckmacs-coordinator-quiet-mode)
+      (should (null (seq-filter (lambda (o) (overlay-get o 'deckmacs-coordinator-fold))
+                                (overlays-in (point-min) (point-max))))))))
+
 (provide 'deckmacs-agent-coordinator-test)
 ;;; deckmacs-agent-coordinator-test.el ends here

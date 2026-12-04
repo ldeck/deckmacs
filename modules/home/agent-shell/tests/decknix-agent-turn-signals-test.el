@@ -659,5 +659,28 @@ session that asks nothing, all refuse before confirming."
   (should-not (decknix-agent-turn-reply-key ?0))
   (should-not (decknix-agent-turn-reply-key ?n)))
 
+(ert-deftest decknix-turn-auto--routine-automated-turn-preserves-unanswered-human-ask ()
+  "A routine `[auto-handled]' lane message does not clear an unanswered human CHOOSE ONE."
+  (decknix-turn-test--in-session
+   ;; 1. Coordinator ends a human turn on a CHOOSE ONE decision
+   (setq decknix--agent-turn-message-tail decknix-fixture-gate-choose-one)
+   (decknix--agent-turn-observe-event :event 'turn-complete :data nil)
+   (should (plist-get (decknix-agent-turn-facts) :question))
+   ;; 2. An automated lane receipt arrives and is handled routinely
+   (decknix--agent-turn-observe-event
+    :event 'input-submitted
+    :data '(:prompt "[decknix message 1234abcd from *Claude: us/lane-01*]\nUS-227 merged."))
+   (should (equal "lane-01" decknix--agent-turn-automated-sender))
+   (setq decknix--agent-turn-message-tail "[auto-handled] Recorded US-227 receipt.")
+   (decknix--agent-turn-observe-event :event 'turn-complete :data nil)
+   ;; Pending human ask & closing text are preserved, and auto counter incremented!
+   (should (plist-get (decknix-agent-turn-facts) :question))
+   (should (equal decknix-fixture-gate-choose-one (decknix-agent-turn-closing-text)))
+   (should (= 1 decknix--agent-turn-auto-updates-count))
+   ;; 3. When the human actually replies, the preserved ask and counter clear
+   (decknix--agent-turn-observe-event :event 'input-submitted :data '(:prompt "1"))
+   (should-not decknix--agent-turn-preserved-human-ask)
+   (should (= 0 decknix--agent-turn-auto-updates-count))))
+
 (provide 'decknix-agent-turn-signals-test)
 ;;; decknix-agent-turn-signals-test.el ends here

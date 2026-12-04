@@ -175,6 +175,10 @@ Priority order:
 4. Fall back to `completion-at-point'"
   (interactive)
   (cond
+   ;; 0. On a folded coordinator automated-turn overlay — toggle expand/collapse
+   ((and (fboundp 'deckmacs-coordinator-quiet-toggle-at-point)
+         (deckmacs-coordinator-quiet-toggle-at-point))
+    nil)
    ;; 1. Active snippet field — advance
    ((and (bound-and-true-p yas-minor-mode)
          (yas--snippets-at-point))
