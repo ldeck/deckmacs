@@ -4,6 +4,8 @@
 (require 'cl-lib)
 (require 'deckmacs-agent-coordinator)
 
+(defvar decknix-agent-dispatch-warm-lanes)
+
 (ert-deftest deckmacs-coordinator-test-toggle-and-engine-summary ()
   "Toggling `deckmacs-coordinator-mode' enables `deckmacs-coordinator-engine-mode' and formats the summary."
   (with-temp-buffer
@@ -23,7 +25,8 @@
 
 (ert-deftest deckmacs-coordinator-test-sidebar-crown-vs-tag ()
   "Active coordinator mode replaces `coordinator' tag with `👑'; inactive mode shows the tag."
-  (let ((cbuf (generate-new-buffer "*Claude: coordinator/hx/us*")))
+  (let ((deckmacs-coordinator-state-file nil)
+        (cbuf (generate-new-buffer "*Claude: coordinator/hx/us*")))
     (unwind-protect
         (cl-letf (((symbol-function 'decknix--agent-tags-for-buffer)
                    (lambda (_) '("coordinator" "hx" "us"))))
@@ -43,7 +46,8 @@
 
 (ert-deftest deckmacs-coordinator-test-lane-discovery-and-badges ()
   "Coordinator discovers matching lane buffers and lane header badge identifies parent coordinator."
-  (let ((cbuf (generate-new-buffer "*Claude: team/alpha*"))
+  (let ((deckmacs-coordinator-state-file nil)
+        (cbuf (generate-new-buffer "*Claude: team/alpha*"))
         (l1   (generate-new-buffer "*Claude: alpha/lane-01*"))
         (l5   (generate-new-buffer "*Claude: alpha/lane-05*")))
     (unwind-protect
@@ -126,6 +130,63 @@
       (should-not deckmacs-coordinator-quiet-mode)
       (should (null (seq-filter (lambda (o) (overlay-get o 'deckmacs-coordinator-fold))
                                 (overlays-in (point-min) (point-max))))))))
+
+(ert-deftest deckmacs-coordinator-test-multi-coordinator-isolation-warm-sum-and-persist ()
+  "Multiple coordinators in the same workspace isolate lanes by scope, sum warm-lanes, and persist specs."
+  (let* ((tmp (make-temp-file "deckmacs-coords-" nil ".json"))
+         (deckmacs-coordinator-state-file tmp)
+         (deckmacs-coordinator--state-cache nil)
+         (decknix-agent-dispatch-warm-lanes 4)
+         (c1 (generate-new-buffer "*Claude: coordinator/hx/us*"))
+         (c2 (generate-new-buffer "*Claude: helix/nix/rea*"))
+         (l1 (generate-new-buffer "*Claude: us/lane-01*"))
+         (l2 (generate-new-buffer "*Claude: helix/lane-02*")))
+    (delete-file tmp)
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-shell-buffers)
+                   (lambda () (list c1 c2 l1 l2)))
+                  ((symbol-function 'decknix--agent-tags-for-buffer)
+                   (lambda (b)
+                     (cond ((eq b c1) '("coordinator" "hx" "us"))
+                           ((eq b c2) '("helix" "nix" "rea"))
+                           ((eq b l1) '("us" "lane-01"))
+                           ((eq b l2) '("helix" "lane-02"))))))
+          ;; Same workspace for all buffers (proves no cross-stealing by same-ws!)
+          (dolist (b (list c1 c2 l1 l2))
+            (with-current-buffer b
+              (setq-local decknix--agent-session-workspace "/tmp/shared-ws")))
+          (with-current-buffer c1
+            (setq-local decknix--agent-conv-key "conv-c1")
+            (deckmacs-coordinator-mode 1)
+            (deckmacs-coordinator-engine-configure '("v8") 8 4))
+          (with-current-buffer c2
+            (setq-local decknix--agent-conv-key "conv-c2")
+            (deckmacs-coordinator-mode 1)
+            (deckmacs-coordinator-engine-configure '("vtx" "cdx") 3 2))
+          ;; Strict lane isolation: c1 owns ONLY lane-01, c2 owns ONLY lane-02
+          (should (equal '("01") (mapcar (lambda (l) (plist-get l :code))
+                                         (deckmacs-coordinator-lanes-for c1))))
+          (should (equal '("02") (mapcar (lambda (l) (plist-get l :code))
+                                         (deckmacs-coordinator-lanes-for c2))))
+          (should (eq c1 (deckmacs-coordinator-parent-for l1)))
+          (should (eq c2 (deckmacs-coordinator-parent-for l2)))
+          ;; Global warm-lanes is summed (4 + 2 = 6), NOT overwritten down to 2!
+          (should (= 6 decknix-agent-dispatch-warm-lanes))
+          ;; Persistence across simulated restart: fresh buffer with conv-c2 restores mode & vtx+cdx spec
+          (let ((c2-restarted (generate-new-buffer "*Claude: helix/nix/rea-restored*")))
+            (unwind-protect
+                (with-current-buffer c2-restarted
+                  (setq-local decknix--agent-conv-key "conv-c2")
+                  (setq deckmacs-coordinator--state-cache nil)
+                  (should (deckmacs-coordinator-buffer-p c2-restarted))
+                  (should (equal '("vtx" "cdx")
+                                 (plist-get (deckmacs-coordinator-engine-spec c2-restarted) :engines)))
+                  (should (= 3 (plist-get (deckmacs-coordinator-engine-spec c2-restarted) :max-lanes)))
+                  (should (= 2 (plist-get (deckmacs-coordinator-engine-spec c2-restarted) :warm-lanes))))
+              (kill-buffer c2-restarted))))
+      (dolist (b (list c1 c2 l1 l2))
+        (when (buffer-live-p b) (kill-buffer b)))
+      (ignore-errors (delete-file tmp)))))
 
 (provide 'deckmacs-agent-coordinator-test)
 ;;; deckmacs-agent-coordinator-test.el ends here

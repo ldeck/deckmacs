@@ -92,6 +92,17 @@ Nil means unbounded dynamic scaling."
   "Buffer-local engine pool plist for a coordinator buffer:
 `(:engines LIST :max-lanes INT-OR-NIL :warm-lanes INT)'.")
 
+(defcustom deckmacs-coordinator-state-file
+  (expand-file-name "decknix/coordinators.json"
+                    (or (getenv "XDG_STATE_HOME")
+                        (expand-file-name ".local/state" "~")))
+  "JSON file persisting per-conversation coordinator mode and engine pool specs across restarts."
+  :type '(choice file (const :tag "Disable persistence" nil))
+  :group 'deckmacs-coordinator)
+
+(defvar deckmacs-coordinator--state-cache nil
+  "Cons `(MTIME . ALIST)' cached from `deckmacs-coordinator-state-file'.")
+
 (defvar-local deckmacs-coordinator--saved-window-config nil
   "Saved window configuration before `deckmacs-coordinator-tile-lanes'.")
 
@@ -102,10 +113,93 @@ Nil means unbounded dynamic scaling."
 (defvar shell-maker--busy)
 (defvar decknix--agent-turn-automated-sender)
 (defvar decknix--agent-turn-auto-updates-count)
+(defvar decknix--agent-conv-key)
+(defvar decknix-agent-dispatch-warm-lanes)
 (declare-function agent-shell-buffers "agent-shell" ())
 (declare-function decknix--agent-tags-for-buffer "decknix-agent-tags-read" (buffer))
+(declare-function decknix--agent-buffer-session-id "decknix-agent-session-broker" (buffer))
+(declare-function decknix-agent-dispatch-last-delivered "decknix-agent-dispatch" (sid))
 (declare-function decknix--header-update "decknix-agent-header" ())
 (declare-function decknix--hub-paint-sidebar "decknix-hub-sidebar-paint" (&optional force))
+
+;; ── Per-Coordinator State Persistence ────────────────────────────────
+
+(defun deckmacs-coordinator--state-key (buf)
+  "Return persistence key for BUF (conversation key if known, else nil for temp buffers)."
+  (when (buffer-live-p buf)
+    (with-current-buffer buf
+      (or (and (boundp 'decknix--agent-conv-key)
+               (stringp decknix--agent-conv-key)
+               (not (string-empty-p decknix--agent-conv-key))
+               decknix--agent-conv-key)
+          (let ((name (buffer-name buf)))
+            (when (and (stringp name) (string-prefix-p "*" name) (not (string-prefix-p " *" name)))
+              name))))))
+
+(defun deckmacs-coordinator--read-state-store ()
+  "Return parsed hash-table from `deckmacs-coordinator-state-file', mtime-cached."
+  (when (and deckmacs-coordinator-state-file
+             (file-readable-p deckmacs-coordinator-state-file))
+    (let* ((attrs (file-attributes deckmacs-coordinator-state-file))
+           (mtime (and attrs (file-attribute-modification-time attrs))))
+      (if (and deckmacs-coordinator--state-cache
+               (equal mtime (car deckmacs-coordinator--state-cache)))
+          (cdr deckmacs-coordinator--state-cache)
+        (let ((parsed (ignore-errors
+                        (with-temp-buffer
+                          (insert-file-contents deckmacs-coordinator-state-file)
+                          (json-parse-buffer :object-type 'hash-table :array-type 'array
+                                             :null-object :null :false-object :false)))))
+          (setq deckmacs-coordinator--state-cache (cons mtime parsed))
+          parsed)))))
+
+(defun deckmacs-coordinator--save-state (&optional buffer)
+  "Persist coordinator mode and engine pool spec for BUFFER atomically."
+  (let* ((buf (or buffer (current-buffer)))
+         (key (and deckmacs-coordinator-state-file
+                   (deckmacs-coordinator--state-key buf))))
+    (when key
+      (let* ((prev (deckmacs-coordinator--read-state-store))
+             (store (if (hash-table-p prev)
+                        (copy-hash-table prev)
+                      (make-hash-table :test 'equal)))
+             (enabled (with-current-buffer buf
+                        (and (bound-and-true-p deckmacs-coordinator-mode) t)))
+             (spec (deckmacs-coordinator-engine-spec buf))
+             (entry (make-hash-table :test 'equal)))
+        (puthash "enabled" (if enabled t :false) entry)
+        (puthash "engines" (vconcat (or (plist-get spec :engines) '("v8"))) entry)
+        (puthash "max_lanes" (or (plist-get spec :max-lanes) :null) entry)
+        (puthash "warm_lanes" (or (plist-get spec :warm-lanes)
+                                  deckmacs-coordinator-default-warm-lanes)
+                 entry)
+        (puthash key entry store)
+        (ignore-errors
+          (make-directory (file-name-directory deckmacs-coordinator-state-file) t)
+          (let ((tmp (concat deckmacs-coordinator-state-file ".tmp")))
+            (with-temp-file tmp
+              (insert (json-serialize store :null-object :null :false-object :false) "\n"))
+            (rename-file tmp deckmacs-coordinator-state-file t)
+            (setq deckmacs-coordinator--state-cache nil)))))))
+
+(defun deckmacs-coordinator--sync-global-warm-lanes ()
+  "Sync global `decknix-agent-dispatch-warm-lanes' to the sum of active coordinators' warm pools."
+  (when (boundp 'decknix-agent-dispatch-warm-lanes)
+    (let* ((all-bufs (if (fboundp 'agent-shell-buffers)
+                         (agent-shell-buffers)
+                       (buffer-list)))
+           (coords (seq-filter (lambda (b)
+                                 (and (buffer-live-p b)
+                                      (buffer-local-value 'deckmacs-coordinator-mode b)))
+                               all-bufs))
+           (total (apply #'+
+                         (mapcar (lambda (b)
+                                   (or (plist-get (deckmacs-coordinator-engine-spec b) :warm-lanes)
+                                       deckmacs-coordinator-default-warm-lanes))
+                                 coords))))
+      (when (> total 0)
+        (setq decknix-agent-dispatch-warm-lanes
+              (max deckmacs-coordinator-default-warm-lanes total))))))
 
 ;; ── Engine Pool Mode & Configuration ─────────────────────────────────
 
@@ -174,8 +268,8 @@ Nil means unbounded dynamic scaling."
   (deckmacs-coordinator-engine-mode 1)
   (unless (bound-and-true-p deckmacs-coordinator-mode)
     (deckmacs-coordinator-mode 1))
-  (when (and (numberp warm-lanes) (boundp 'decknix-agent-dispatch-warm-lanes))
-    (setq decknix-agent-dispatch-warm-lanes warm-lanes))
+  (deckmacs-coordinator--sync-global-warm-lanes)
+  (deckmacs-coordinator--save-state (current-buffer))
   (when (fboundp 'decknix--header-update)
     (ignore-errors (decknix--header-update)))
   (when (fboundp 'decknix--hub-paint-sidebar)
@@ -196,18 +290,38 @@ Nil means unbounded dynamic scaling."
                (and (string-match-p "\\bcoordinator\\b" (buffer-name buf)) t))))))
 
 (defun deckmacs-coordinator-maybe-auto-enable (&optional buffer)
-  "Auto-enable `deckmacs-coordinator-mode' on BUFFER if tagged `coordinator' and not explicitly disabled."
+  "Auto-enable `deckmacs-coordinator-mode' on BUFFER from persisted state or `coordinator' tag."
   (let ((buf (or buffer (current-buffer))))
     (when (and (buffer-live-p buf)
                (with-current-buffer buf
                  (and (not (bound-and-true-p deckmacs-coordinator-mode))
-                      (not deckmacs-coordinator--explicitly-disabled)
-                      (deckmacs-coordinator--tagged-p buf))))
-      (with-current-buffer buf
-        (setq deckmacs-coordinator-mode t
-              deckmacs-coordinator-quiet-mode deckmacs-coordinator-quiet-default)
-        (deckmacs-coordinator-engine-mode 1)
-        (run-with-idle-timer 0 nil #'deckmacs-coordinator-quiet-refresh buf)))))
+                      (not deckmacs-coordinator--explicitly-disabled))))
+      (let* ((key (deckmacs-coordinator--state-key buf))
+             (store (and key (deckmacs-coordinator--read-state-store)))
+             (saved (and (hash-table-p store) (gethash key store)))
+             (saved-enabled (and (hash-table-p saved) (gethash "enabled" saved))))
+        (cond
+         ((eq saved-enabled :false)
+          (with-current-buffer buf
+            (setq deckmacs-coordinator--explicitly-disabled t)))
+         ((or (eq saved-enabled t)
+              (deckmacs-coordinator--tagged-p buf))
+          (with-current-buffer buf
+            (when (hash-table-p saved)
+              (let ((engs (gethash "engines" saved))
+                    (maxl (gethash "max_lanes" saved))
+                    (warm (gethash "warm_lanes" saved)))
+                (setq deckmacs-coordinator--engine-spec
+                      (list :engines (or (and engs (append engs nil))
+                                         deckmacs-coordinator-default-engines)
+                            :max-lanes (and (numberp maxl) maxl)
+                            :warm-lanes (or (and (numberp warm) warm)
+                                            deckmacs-coordinator-default-warm-lanes)))))
+            (setq deckmacs-coordinator-mode t
+                  deckmacs-coordinator-quiet-mode deckmacs-coordinator-quiet-default)
+            (deckmacs-coordinator-engine-mode 1)
+            (deckmacs-coordinator--sync-global-warm-lanes)
+            (run-with-idle-timer 0 nil #'deckmacs-coordinator-quiet-refresh buf))))))))
 
 (defun deckmacs-coordinator-buffer-p (&optional buffer)
   "Return non-nil when `deckmacs-coordinator-mode' is active in BUFFER.
@@ -257,20 +371,65 @@ When inactive, returns SHORT-NAME with the `coordinator' tag preserved."
                       (string-match-p "\\`lane-[0-9]+\\'" tg)))
                 tags)))
 
+(defun deckmacs-coordinator--observed-owner (lane-buf coords)
+  "Return the coordinator in COORDS that last dispatched a message to LANE-BUF, or nil."
+  (when (and (fboundp 'decknix--agent-buffer-session-id)
+             (fboundp 'decknix-agent-dispatch-last-delivered))
+    (when-let* ((lsid (ignore-errors (decknix--agent-buffer-session-id lane-buf)))
+                (last (ignore-errors (decknix-agent-dispatch-last-delivered lsid)))
+                (from-id (plist-get last :from)))
+      (seq-find (lambda (c)
+                  (equal from-id (ignore-errors (decknix--agent-buffer-session-id c))))
+                coords))))
+
+(defun deckmacs-coordinator--best-owner-for (lane-buf coords)
+  "Return the single coordinator in COORDS owning LANE-BUF, or nil.
+Precedence:
+  1. Observed last dispatch sender in COORDS.
+  2. Unique coordinator in COORDS with highest non-zero scope-tag overlap.
+  3. Only when there is a single coordinator and either side has no scope tags,
+     match by shared workspace (never steals tagged lanes across distinct scopes)."
+  (when (and (buffer-live-p lane-buf) coords)
+    (or (deckmacs-coordinator--observed-owner lane-buf coords)
+        (let* ((lscope (deckmacs-coordinator--scope-tags lane-buf))
+               (lws (with-current-buffer lane-buf
+                      (and (boundp 'decknix--agent-session-workspace)
+                           decknix--agent-session-workspace)))
+               (scored
+                (delq nil
+                      (mapcar (lambda (c)
+                                (let* ((cscope (deckmacs-coordinator--scope-tags c))
+                                       (overlap (length (seq-intersection lscope cscope))))
+                                  (when (> overlap 0)
+                                    (cons c overlap))))
+                              coords)))
+               (best (if scored (apply #'max (mapcar #'cdr scored)) 0))
+               (top (and (> best 0)
+                         (seq-filter (lambda (x) (= (cdr x) best)) scored))))
+          (cond
+           ((= (length top) 1) (caar top))
+           ((and (= (length coords) 1)
+                 (or (null lscope)
+                     (null (deckmacs-coordinator--scope-tags (car coords)))))
+            (let ((cws (with-current-buffer (car coords)
+                         (and (boundp 'decknix--agent-session-workspace)
+                              decknix--agent-session-workspace))))
+              (when (or (null lws) (null cws)
+                        (equal (directory-file-name lws) (directory-file-name cws)))
+                (car coords))))
+           (t nil))))))
+
 (defun deckmacs-coordinator-lanes-for (&optional coord-buffer)
-  "Return a sorted list of live lane plists belonging to COORD-BUFFER.
+  "Return a sorted list of live lane plists belonging strictly to COORD-BUFFER.
 Each entry is `(:buffer BUF :name STR :code STR :status STR :engine STR :tags LIST)'."
   (let* ((cbuf (or coord-buffer (current-buffer)))
-         (cscope (deckmacs-coordinator--scope-tags cbuf))
-         (cws (with-current-buffer cbuf
-                (and (boundp 'decknix--agent-session-workspace)
-                     decknix--agent-session-workspace)))
          (all-bufs (if (fboundp 'agent-shell-buffers)
                        (agent-shell-buffers)
                      (seq-filter (lambda (b)
                                    (with-current-buffer b
                                      (derived-mode-p 'agent-shell-mode)))
                                  (buffer-list))))
+         (coords (cl-adjoin cbuf (seq-filter #'deckmacs-coordinator-buffer-p all-bufs)))
          (lanes nil))
     (dolist (b all-bufs)
       (when (and (buffer-live-p b)
@@ -278,14 +437,8 @@ Each entry is `(:buffer BUF :name STR :code STR :status STR :engine STR :tags LI
                  (not (deckmacs-coordinator-buffer-p b)))
         (let* ((tags (and (fboundp 'decknix--agent-tags-for-buffer)
                           (ignore-errors (decknix--agent-tags-for-buffer b))))
-               (code (deckmacs-coordinator--lane-code-from-tags-or-name tags (buffer-name b)))
-               (bws (with-current-buffer b
-                      (and (boundp 'decknix--agent-session-workspace)
-                           decknix--agent-session-workspace)))
-               (shared-scope (and cscope tags (seq-intersection cscope tags)))
-               (same-ws (and cws bws (equal (directory-file-name cws)
-                                            (directory-file-name bws)))))
-          (when (and code (or shared-scope same-ws (null cscope)))
+               (code (deckmacs-coordinator--lane-code-from-tags-or-name tags (buffer-name b))))
+          (when (and code (eq cbuf (deckmacs-coordinator--best-owner-for b coords)))
             (let ((status (with-current-buffer b
                             (if (fboundp 'decknix--header-detect-status)
                                 (ignore-errors (decknix--header-detect-status))
@@ -313,16 +466,11 @@ Each entry is `(:buffer BUF :name STR :code STR :status STR :engine STR :tags LI
                     (ignore-errors (decknix--agent-tags-for-buffer lbuf))))
          (code (deckmacs-coordinator--lane-code-from-tags-or-name tags (buffer-name lbuf))))
     (when code
-      (let* ((lscope (deckmacs-coordinator--scope-tags lbuf))
-             (all-bufs (if (fboundp 'agent-shell-buffers)
+      (let* ((all-bufs (if (fboundp 'agent-shell-buffers)
                            (agent-shell-buffers)
                          (buffer-list)))
              (coords (seq-filter #'deckmacs-coordinator-buffer-p all-bufs)))
-        (or (seq-find (lambda (c)
-                        (and lscope
-                             (seq-intersection lscope (deckmacs-coordinator--scope-tags c))))
-                      coords)
-            (car coords))))))
+        (deckmacs-coordinator--best-owner-for lbuf coords)))))
 
 (defun deckmacs-coordinator--short-buffer-label (buf)
   "Return short label for BUF without `*Claude: ' wrapper."
@@ -1037,6 +1185,8 @@ engine pool and cylinder cap, and quiet folding of automated lane chatter."
     (setq deckmacs-coordinator-quiet-mode nil)
     (deckmacs-coordinator--clear-quiet-overlays (current-buffer))
     (deckmacs-coordinator-engine-mode -1))
+  (deckmacs-coordinator--sync-global-warm-lanes)
+  (deckmacs-coordinator--save-state (current-buffer))
   (when (fboundp 'decknix--header-update)
     (ignore-errors (decknix--header-update)))
   (when (fboundp 'agent-shell-workspace-sidebar-refresh)
