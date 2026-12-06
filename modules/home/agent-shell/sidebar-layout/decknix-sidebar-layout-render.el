@@ -2079,8 +2079,9 @@ lists its blocked sessions."
       (when-let* ((pfeed (deckmacs-sidebar-pipeline-read-feed)))
         (let* ((collapsed (decknix--layout-collapsed-p "section:pipeline"))
                (done-open (decknix--layout-expanded-p "pipeline:done"))
+               (active-open (decknix--layout-expanded-p "pipeline:active"))
                (ptxt (deckmacs-sidebar-pipeline-render-section
-                      pfeed (float-time) width collapsed done-open)))
+                      pfeed (float-time) width collapsed done-open active-open)))
           (unless (string-empty-p ptxt)
             (insert "\n" ptxt)
             (setq line-num (+ line-num 1 (length (split-string ptxt "\n" t)))))))))

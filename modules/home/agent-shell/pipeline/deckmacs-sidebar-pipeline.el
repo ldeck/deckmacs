@@ -61,6 +61,11 @@
   :type 'integer
   :group 'deckmacs-sidebar-pipeline)
 
+(defcustom deckmacs-sidebar-pipeline-max-active-items 8
+  "Maximum number of active pipeline items shown before collapsing the remainder."
+  :type 'integer
+  :group 'deckmacs-sidebar-pipeline)
+
 (defcustom deckmacs-sidebar-pipeline-show-lanes-strip nil
   "When non-nil, render the `lanes: ...' utilisation strip inside `Pipeline'.
 Off by default: the coordinator row and `Pipeline' header already summarise
@@ -278,6 +283,17 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
     ("pr.conflict"              "conflict")
     (_ nil)))
 
+(defun deckmacs-sidebar-pipeline--fit-ident (ident max-width)
+  "Fit IDENT (`repo#123' or key) to MAX-WIDTH, always preserving `#123' suffix.  Pure."
+  (if (<= (string-width ident) max-width)
+      ident
+    (if (string-match "\\`\\(.*\\)\\(#[0-9]+\\)\\'" ident)
+        (let* ((repo (match-string 1 ident))
+               (num  (match-string 2 ident))
+               (room (max 2 (- max-width (string-width num) 1))))
+          (concat (truncate-string-to-width repo room) "…" num))
+      (concat (truncate-string-to-width ident (max 1 (1- max-width))) "…"))))
+
 (defun deckmacs-sidebar-pipeline-format-item-row (item now width)
   "Render ITEM as 1 or 2 sidebar lines at epoch NOW fitted to WIDTH.  Pure."
   (let* ((stage (or (alist-get 'stage item) "detected"))
@@ -309,9 +325,7 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
          (avail (max 24 (or width 48)))
          (lead (format " %s%s " flash-str glyph))
          (max-ident (max 8 (- avail (string-width lead) (string-width right) 1)))
-         (ident-trunc (if (> (string-width ident) max-ident)
-                          (concat (truncate-string-to-width ident (1- max-ident)) "…")
-                        ident))
+         (ident-trunc (deckmacs-sidebar-pipeline--fit-ident ident max-ident))
          (pad (max 1 (- avail (string-width lead) (string-width ident-trunc) (string-width right))))
          (row-face (if (equal stage "done") 'font-lock-comment-face (plist-get spec :face)))
          (main (concat lead
@@ -325,7 +339,7 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
                  'face (if (equal stage "blocked") 'error 'warning)))))
     (delq nil (list main sub))))
 
-(defun deckmacs-sidebar-pipeline-render-section (feed now width &optional collapsed done-expanded)
+(defun deckmacs-sidebar-pipeline-render-section (feed now width &optional collapsed done-expanded active-expanded)
   "Render the complete `Pipeline' section string for FEED at NOW and WIDTH.  Pure."
   (cond
    ((null feed) "")
@@ -338,20 +352,33 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
            (hdr-line (propertize (format " %s %s\n" arrow (car hdr))
                                  'decknix-layout-expand-key "section:pipeline"
                                  'help-echo "TAB to fold/unfold Pipeline section"))
+           (kargo-warn (alist-get 'kargo_warning feed))
            (lanes-line (and (not collapsed)
                             deckmacs-sidebar-pipeline-show-lanes-strip
                             (deckmacs-sidebar-pipeline-lanes-strip
                              (alist-get 'lanes feed) width)))
            (items (deckmacs-sidebar-pipeline--visible-items (alist-get 'items feed)))
            (active-items (seq-remove (lambda (i) (equal (alist-get 'stage i) "done")) items))
+           (active-shown (if (or active-expanded
+                                 (<= (length active-items) deckmacs-sidebar-pipeline-max-active-items))
+                             active-items
+                           (seq-take active-items deckmacs-sidebar-pipeline-max-active-items)))
+           (active-hidden (- (length active-items) (length active-shown)))
            (done-items (seq-filter (lambda (i) (equal (alist-get 'stage i) "done")) items))
            (done-count (length done-items))
            (fold-done (and (> done-count 1) (not done-expanded)))
+           (avail (max 24 (or width 48)))
            (body-lines nil))
       (unless collapsed
+        (when (and (stringp kargo-warn) (not (string-empty-p kargo-warn)))
+          (push (propertize
+                 (concat (truncate-string-to-width (concat "  ⚠ " kargo-warn) avail nil nil "…") "\n")
+                 'face 'warning
+                 'help-echo kargo-warn)
+                body-lines))
         (when lanes-line
           (push (concat lanes-line "\n") body-lines))
-        (dolist (item active-items)
+        (dolist (item active-shown)
           (dolist (line (deckmacs-sidebar-pipeline-format-item-row item now width))
             (push (concat (propertize line
                                       'deckmacs-pipeline-item item
@@ -363,6 +390,12 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
                                                          (or (alist-get 'next_action item) "")))
                           "\n")
                   body-lines)))
+        (when (> active-hidden 0)
+          (push (propertize (format "  ▸ +%d more active in pipeline\n" active-hidden)
+                            'face 'font-lock-comment-face
+                            'decknix-layout-expand-key "pipeline:active"
+                            'help-echo "TAB to show all active pipeline items")
+                body-lines))
         (cond
          (fold-done
           (push (propertize (format "  ▸ ✓ %d shipped (24h)\n" done-count)

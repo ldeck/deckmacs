@@ -86,6 +86,21 @@
     ;; Missing feed returns empty string
     (should (equal "" (deckmacs-sidebar-pipeline-render-section nil deckmacs-pipeline-test--now 52 nil)))))
 
+(ert-deftest deckmacs-pipeline-test-preserves-pr-number-and-caps-active-rows ()
+  "Long repo names truncate before `#number', kargo_warning renders, and excess active rows fold."
+  (should (equal "followupbos…#429"
+                 (deckmacs-sidebar-pipeline--fit-ident "followupboss-integration#429" 16)))
+  (let* ((items (mapcar (lambda (n) (deckmacs-pipeline-test--item n "shipping" "shipper"))
+                        (number-sequence 1 10)))
+         (feed `((version . 1)
+                 (interval_secs . 120)
+                 (updated . "2026-12-03T04:59:40Z")
+                 (kargo_warning . "Kargo login expired (run `decknix login kargo`)")
+                 (items . ,items)))
+         (txt (deckmacs-sidebar-pipeline-render-section feed deckmacs-pipeline-test--now 48 nil nil nil)))
+    (should (string-match-p "⚠ Kargo login expired" txt))
+    (should (string-match-p "▸ \\+2 more active in pipeline" txt))))
+
 (ert-deftest deckmacs-pipeline-test-row-actions-work-on-fixtures ()
   "History inspection, confirmed lane nudge, and rule toggle work on fixtures without external calls."
   (let* ((item (deckmacs-pipeline-test--item
