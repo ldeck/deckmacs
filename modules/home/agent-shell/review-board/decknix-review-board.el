@@ -1820,8 +1820,31 @@ Their saved conversation records stay on disk, so a future push resumes them."
   :type 'integer
   :group 'decknix-review-board)
 
-(defun decknix-review-board-reapable-rows (model now &optional obsolete-after posted-after)
-  "Return rows in MODEL whose sessions are eligible for idle reaping at NOW.  Pure."
+(defun decknix-review-board--row-awaiting-feedback-p (row &optional item-fn)
+  "Return non-nil when ROW is awaiting answers/changes on an open PR.
+Protects `COMMENTED', `CHANGES_REQUESTED', and open inline-question reviews
+from being reaped by `decknix-review-board-reap-idle-sessions'.  Pure given ITEM-FN."
+  (let ((buf (plist-get row :buffer))
+        (lookup (or item-fn #'decknix-review-board--item-for-key)))
+    (or (and (buffer-live-p buf)
+             (boundp 'decknix-pr-review-view--submitted)
+             (member (buffer-local-value 'decknix-pr-review-view--submitted buf)
+                     '("COMMENT" "REQUEST_CHANGES")))
+        (seq-some
+         (lambda (key)
+           (when-let* ((item (funcall lookup key)))
+             (let ((my (alist-get 'my_review item))
+                   (dec (alist-get 'review_decision item))
+                   (threads (or (alist-get 'my_threads item) 0))
+                   (resolved (or (alist-get 'my_threads_resolved item) 0)))
+               (or (member my '("COMMENTED" "CHANGES_REQUESTED"))
+                   (> threads resolved)
+                   (and (equal dec "REVIEW_REQUIRED")
+                        (not (equal my "APPROVED")))))))
+         (plist-get row :prs)))))
+
+(defun decknix-review-board-reapable-rows (model now &optional obsolete-after posted-after item-fn)
+  "Return rows in MODEL whose sessions are eligible for idle reaping at NOW.  Pure given ITEM-FN."
   (let ((obs-thresh (or obsolete-after decknix-review-board-reap-obsolete-after))
         (post-thresh (or posted-after decknix-review-board-reap-posted-after))
         (out nil))
@@ -1836,7 +1859,8 @@ Their saved conversation records stay on disk, so a future push resumes them."
                        (if (eq lane 'obsolete)
                            (member state '("ready" "finished" "idle" "asking"))
                          (and (member state '("ready" "finished" "idle"))
-                              (null (plist-get row :ask))))
+                              (null (plist-get row :ask))
+                              (not (decknix-review-board--row-awaiting-feedback-p row item-fn))))
                        (numberp since)
                        (>= (- now since) thresh))
               (push row out))))))

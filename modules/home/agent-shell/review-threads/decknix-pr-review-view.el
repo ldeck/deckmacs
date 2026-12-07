@@ -869,14 +869,19 @@ truncated."
               (push b out))))))
     (nreverse out)))
 
-(defun decknix-pr-review-view--mark-submitted (owner repo number verdict)
-  "Update in-memory review feed, stand down the review session, and refresh Review Board and Sidebar after submitting VERDICT on OWNER/REPO#NUMBER."
+(defun decknix-pr-review-view--mark-submitted (owner repo number verdict &optional inline-count)
+  "Update in-memory review feed, stand down the review session, and refresh Review Board and Sidebar after submitting VERDICT on OWNER/REPO#NUMBER.
+Only arms auto-close when VERDICT is \"APPROVE\" with zero inline comments
+\(so `COMMENT', `REQUEST_CHANGES', and reviews with open inline questions
+stay open until replies arrive)."
   (let ((gh-state (pcase verdict
                     ("APPROVE" "APPROVED")
                     ("REQUEST_CHANGES" "CHANGES_REQUESTED")
                     (_ "COMMENTED")))
         (full-repo (format "%s/%s" owner repo))
-        (num (if (numberp number) number (string-to-number (format "%s" number)))))
+        (num (if (numberp number) number (string-to-number (format "%s" number))))
+        (conclusive-clean (and (equal verdict "APPROVE")
+                               (zerop (or inline-count 0)))))
     ;; 1. Update in-memory `decknix--hub-reviews' and record in
     ;;    `decknix-pr-review-view--submitted-prs' so the Review Board moves the
     ;;    row to `Posted' immediately without misclassifying it as `Re-review'.
@@ -915,14 +920,14 @@ truncated."
                    verdict owner repo num)))
       (dolist (b (decknix-pr-review-view--session-buffers-for owner repo num))
         (with-current-buffer b
-          (setq-local decknix-pr-review-view--submitted t)
+          (setq-local decknix-pr-review-view--submitted verdict)
           (when (boundp 'decknix--agent-turn-closing-text)
             (setq-local decknix--agent-turn-closing-text nil))
           (when (boundp 'decknix--agent-turn-ask-memo)
             (setq-local decknix--agent-turn-ask-memo nil))
           (when (fboundp 'decknix-attention-clear)
             (ignore-errors (decknix-attention-clear b)))
-          (when (fboundp 'decknix-agent-arm-auto-close)
+          (when (and conclusive-clean (fboundp 'decknix-agent-arm-auto-close))
             (ignore-errors (decknix-agent-arm-auto-close)))
           (cond
            ((fboundp 'decknix--compose-submit-after-wait)
@@ -974,7 +979,7 @@ truncated."
                              (kill-buffer out)
                              (if (eql code 0)
                                  (progn
-                                   (decknix-pr-review-view--mark-submitted owner repo number verdict)
+                                   (decknix-pr-review-view--mark-submitted owner repo number verdict (length inline))
                                    (message "Submitted %s on %s/%s#%s" verdict owner repo number)
                                    (when (buffer-live-p buf)
                                      (with-current-buffer buf (decknix-pr-review-view-refresh))))
@@ -991,7 +996,7 @@ truncated."
                    (lambda (ok text)
                      (if ok
                          (progn
-                           (decknix-pr-review-view--mark-submitted owner repo number verdict)
+                           (decknix-pr-review-view--mark-submitted owner repo number verdict (length inline))
                            (message "Submitted %s on %s/%s#%s" verdict owner repo number)
                            (when (buffer-live-p buf)
                              (with-current-buffer buf (decknix-pr-review-view-refresh))))

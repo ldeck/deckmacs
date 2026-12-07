@@ -167,5 +167,32 @@
           (should (equal (list (cons buf "1")) answered)))
       (kill-buffer buf))))
 
+(ert-deftest decknix-rbr--reaper-keeps-commented-and-unresolved-question-reviews ()
+  "The idle reaper skips posted reviews with COMMENTED verdict or unresolved inline threads."
+  (let ((b-clean (generate-new-buffer " *clean*"))
+        (b-q     (generate-new-buffer " *question*"))
+        (b-thr   (generate-new-buffer " *threads*")))
+    (unwind-protect
+        (let* ((model
+                `((posted
+                   (:buffer ,b-clean :state "ready" :since 100 :prs ("repo#1"))
+                   (:buffer ,b-q     :state "ready" :since 100 :prs ("repo#2"))
+                   (:buffer ,b-thr   :state "ready" :since 100 :prs ("repo#3")))))
+               (items
+                '(("repo#1" . ((my_review . "APPROVED") (review_decision . "APPROVED")
+                               (my_threads . 0) (my_threads_resolved . 0)))
+                  ("repo#2" . ((my_review . "COMMENTED") (review_decision . "REVIEW_REQUIRED")
+                               (my_threads . 1) (my_threads_resolved . 0)))
+                  ("repo#3" . ((my_review . "APPROVED") (review_decision . "APPROVED")
+                               (my_threads . 1) (my_threads_resolved . 0)))))
+               (reap (decknix-review-board-reapable-rows
+                      model 5000 60 1800
+                      (lambda (k) (cdr (assoc k items))))))
+          (should (= 1 (length reap)))
+          (should (eq b-clean (plist-get (car reap) :buffer))))
+      (kill-buffer b-clean)
+      (kill-buffer b-q)
+      (kill-buffer b-thr))))
+
 (provide 'decknix-review-board-render-test)
 ;;; decknix-review-board-render-test.el ends here
