@@ -274,6 +274,7 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
   (pcase (alist-get 'last_event item)
     ("kargo.prd_ready"          "prd⇢")
     ("kargo.promoting"          "kargo")
+    ("kargo.build_failed"       "build✗")
     ("kargo.dev_stg_reverify"   "reverify")
     ("kargo.stage_failed"       "kargo✗")
     ("pr.merge_ready"           "merge")
@@ -512,7 +513,7 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
           "Toggle router rule: "
           '("pr.merge_ready" "pr.approved_with_comments" "pr.ci_red"
             "pr.changes_requested" "pr.approval_dismissed"
-            "kargo.dev_stg_reverify" "kargo.stage_failed" "kargo.prd_ready"
+            "kargo.build_failed" "kargo.dev_stg_reverify" "kargo.stage_failed" "kargo.prd_ready"
             "lane.blocked_turn" "lane.dead_with_work")
           nil t)))
   (let* ((path (or config-file deckmacs-sidebar-pipeline-router-config-file))
