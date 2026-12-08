@@ -81,7 +81,7 @@ consult via `decknix-agent-purpose-resolve'.")
                     :aliases ("v10-codex" "gpt")))
     (codex-fast  . (:provider pi :model "openai-codex/gpt-6.2-astra" :mode nil
                     :aliases ("v6-codex" "astra")))
-    (local       . (:provider pi :model "decknix-llm/mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit" :mode nil
+    (local       . (:provider pi :model "decknix-llm/mlx-community/Qwen3-8B-4bit" :mode nil
                     :aliases ("v0" "zero-token" "llama" "mlx" "decknix-llm"))))
   "Named engine rooms mapping a capability/cost tier to (provider, model, mode).
 Used by `decknix session spawn --engine <tier>', `decknix session send
