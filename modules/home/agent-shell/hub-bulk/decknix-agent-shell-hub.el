@@ -240,12 +240,19 @@
   "When non-nil, show deployment pipeline indicators (DTSP) in WIP section.")
 (defvar decknix--hub-watcher nil
   "File-notify descriptor watching the hub directory.")
+(defvar decknix--hub-mtime-timer nil
+  "Periodic stat-only fallback timer guarding against macOS kqueue sleep/wake drops.")
+(defvar decknix--hub-mtimes (make-hash-table :test 'equal)
+  "Map hub JSON filename -> last observed file mtime.")
 
 (defun decknix--hub-read-json (filename)
   "Read and parse a JSON file from the hub directory.
 Returns nil on any error (file missing, parse failure, etc.)."
   (let ((path (expand-file-name filename decknix--hub-dir)))
     (when (file-exists-p path)
+      (when-let* ((attrs (file-attributes path))
+                  (mt (file-attribute-modification-time attrs)))
+        (puthash filename mt decknix--hub-mtimes))
       (condition-case err
           (json-parse-string
            (with-temp-buffer
@@ -325,6 +332,43 @@ Returns nil on any error (file missing, parse failure, etc.)."
   (decknix--hub-refresh-chores)
   (decknix--hub-refresh-token-quotas))
 
+(defun decknix--hub-refresh-file (name)
+  "Re-read hub file NAME if known; return non-nil when handled."
+  (pcase name
+    ("github-reviews.json"   (decknix--hub-refresh-reviews) t)
+    ("github-wip.json"       (decknix--hub-refresh-wip) t)
+    ("meta.json"             (decknix--hub-refresh-meta) t)
+    ("jira-tasks.json"       (decknix--hub-refresh-jira) t)
+    ("teamcity-builds.json"  (decknix--hub-refresh-teamcity) t)
+    ("teamcity-deploys.json" (decknix--hub-refresh-deploys) t)
+    ("kargo-stages.json"     (decknix--hub-refresh-kargo) t)
+    ("github-issues.json"    (decknix--hub-refresh-issues) t)
+    ("task-chores.json"      (decknix--hub-refresh-chores) t)
+    ("token-quotas.json"     (decknix--hub-refresh-token-quotas) t)
+    ("pipeline.json"
+     (when (boundp 'deckmacs-sidebar-pipeline--cache)
+       (setq deckmacs-sidebar-pipeline--cache nil))
+     (when-let* ((p (expand-file-name "pipeline.json" decknix--hub-dir))
+                 (a (file-attributes p)))
+       (puthash "pipeline.json" (file-attribute-modification-time a) decknix--hub-mtimes))
+     t)
+    ("llm-confidence.json"
+     (when (boundp 'deckmacs-token-usage--llm-cache)
+       (setq deckmacs-token-usage--llm-cache nil))
+     (when-let* ((p (expand-file-name "llm-confidence.json" decknix--hub-dir))
+                 (a (file-attributes p)))
+       (puthash "llm-confidence.json" (file-attribute-modification-time a) decknix--hub-mtimes))
+     t)
+    (_ nil)))
+
+(defun decknix--hub-schedule-repaint ()
+  "Schedule a coalesced sidebar repaint when the sidebar buffer exists."
+  (when (get-buffer agent-shell-workspace-sidebar-buffer-name)
+    (if (fboundp 'decknix--sidebar-schedule-paint)
+        (decknix--sidebar-schedule-paint #'decknix--sidebar-paint-tick)
+      (when (fboundp 'agent-shell-workspace-sidebar-refresh)
+        (agent-shell-workspace-sidebar-refresh)))))
+
 (defun decknix--hub-on-file-change (event)
   "Handle a file-notify EVENT for the hub directory.
 Re-reads only the changed file and refreshes the sidebar.
@@ -332,53 +376,47 @@ Re-reads only the changed file and refreshes the sidebar.
 The hub daemon writes JSON atomically (`*.tmp' → `rename'); the
 helper `decknix--hub-event-filename' normalises both halves of
 that two-step write back onto the canonical JSON name so the
-`pcase' below matches regardless of which event the kqueue
+dispatch below matches regardless of which event the kqueue
 backend surfaces first."
   (let ((name (decknix--hub-event-filename event)))
-    ;; Only the daemon's own files repaint.  Emacs writes into this
-    ;; directory too (linked-prs.json on every paint, the PR/repo cache
-    ;; flushes), and repainting on those made every paint schedule the
-    ;; next one through its own write.
-    (when (and name
-               (pcase name
-                 ("github-reviews.json"  (decknix--hub-refresh-reviews) t)
-                 ("github-wip.json"      (decknix--hub-refresh-wip) t)
-                 ("meta.json"            (decknix--hub-refresh-meta) t)
-                 ("jira-tasks.json"      (decknix--hub-refresh-jira) t)
-                 ("teamcity-builds.json" (decknix--hub-refresh-teamcity) t)
-                 ("teamcity-deploys.json" (decknix--hub-refresh-deploys) t)
-                 ("kargo-stages.json"    (decknix--hub-refresh-kargo) t)
-                 ("github-issues.json"   (decknix--hub-refresh-issues) t)
-                 ("task-chores.json"     (decknix--hub-refresh-chores) t)
-                 ("token-quotas.json"    (decknix--hub-refresh-token-quotas) t)
-                 (_ nil)))
-      ;; Refresh the sidebar (COALESCED) if it exists.  The hub daemon
-      ;; writes its JSON files in bursts -- a single poll can rewrite
-      ;; github-reviews / github-wip / teamcity-* / jira / meta together --
-      ;; and every write lands here.  A synchronous
-      ;; `agent-shell-workspace-sidebar-refresh' is a full erase+rebuild that
-      ;; runs into SECONDS with many live sessions, so firing it once per
-      ;; file, undebounced and possibly mid-typing, stacked multi-second
-      ;; stalls (#146 fix #2).  Route through the shared coalescer instead:
-      ;; a burst collapses to a single idle paint that also defers while
-      ;; typing / a picker is open.  Fall back to the direct refresh only if
-      ;; the paint module is somehow unloaded.
-      (when (get-buffer agent-shell-workspace-sidebar-buffer-name)
-        (if (fboundp 'decknix--sidebar-schedule-paint)
-            (decknix--sidebar-schedule-paint #'decknix--sidebar-paint-tick)
-          (when (fboundp 'agent-shell-workspace-sidebar-refresh)
-            (agent-shell-workspace-sidebar-refresh)))))))
+    (when (and name (decknix--hub-refresh-file name))
+      (decknix--hub-schedule-repaint))))
+
+(defconst decknix--hub-watched-files
+  '("github-reviews.json" "github-wip.json" "meta.json" "jira-tasks.json"
+    "teamcity-builds.json" "teamcity-deploys.json" "kargo-stages.json"
+    "github-issues.json" "task-chores.json" "token-quotas.json"
+    "pipeline.json" "llm-confidence.json")
+  "Hub feed files verified by the stat-only mtime fallback timer.")
+
+(defun decknix--hub-check-mtimes ()
+  "Stat-only fallback check: re-read any hub JSON whose mtime moved past kqueue."
+  (let ((changed nil))
+    (dolist (name decknix--hub-watched-files)
+      (let* ((path (expand-file-name name decknix--hub-dir))
+             (attrs (and (file-exists-p path) (file-attributes path)))
+             (mt (and attrs (file-attribute-modification-time attrs))))
+        (when (and mt (not (equal mt (gethash name decknix--hub-mtimes))))
+          (when (decknix--hub-refresh-file name)
+            (setq changed t)))))
+    (when changed
+      (decknix--hub-schedule-repaint))))
 
 (defun decknix--hub-start-watcher ()
-  "Start watching the hub directory for changes."
+  "Start watching the hub directory for changes, with a 60s stat-only fallback."
   (when decknix--hub-watcher
     (file-notify-rm-watch decknix--hub-watcher)
     (setq decknix--hub-watcher nil))
+  (when (timerp decknix--hub-mtime-timer)
+    (cancel-timer decknix--hub-mtime-timer)
+    (setq decknix--hub-mtime-timer nil))
   (when (file-directory-p decknix--hub-dir)
     (setq decknix--hub-watcher
           (file-notify-add-watch
            decknix--hub-dir '(change)
-           #'decknix--hub-on-file-change))))
+           #'decknix--hub-on-file-change))
+    (setq decknix--hub-mtime-timer
+          (run-with-timer 60 60 #'decknix--hub-check-mtimes))))
 
 ;; Hub toggle keys now live in the T transient.  Review launching
 ;; is merged into the `r' (requests) picker — M-r inside the picker
