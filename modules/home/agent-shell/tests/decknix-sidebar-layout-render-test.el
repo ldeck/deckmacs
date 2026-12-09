@@ -1389,5 +1389,19 @@ hides one silently; Reviews and WIP list only the board's sessions."
     (should (equal "●↩" (substring-no-properties
                          (decknix--layout-compact-pr-glyph unres-raw nil))))))
 
+(ert-deftest decknix-layout-render--disk-footer-formats-and-colours-by-pressure ()
+  "Disk footer formats free GiB + % used and escalates face at >=80% and >=92%."
+  (let* ((gib 1073741824)
+         (low  (decknix--layout-format-disk-line (list (* 500 gib) (* 250 gib) (* 250 gib)) 46))
+         (warn (decknix--layout-format-disk-line (list (* 500 gib) (* 75 gib) (* 75 gib)) 46))
+         (crit (decknix--layout-format-disk-line (list (* 461 gib) (* 14 gib) (* 14 gib)) 46)))
+    (should (string-match-p "250G free · 50%" (substring-no-properties low)))
+    (should (eq 'font-lock-comment-face (get-text-property (1- (length low)) 'face low)))
+    (should (string-match-p "75G free · 85%" (substring-no-properties warn)))
+    (should (eq 'warning (get-text-property (1- (length warn)) 'face warn)))
+    (should (string-match-p "14G free · 97%" (substring-no-properties crit)))
+    (should (equal '(:foreground "#ff5f5f" :weight bold)
+                   (get-text-property (1- (length crit)) 'face crit)))))
+
 (provide 'decknix-sidebar-layout-render-test)
 ;;; decknix-sidebar-layout-render-test.el ends here

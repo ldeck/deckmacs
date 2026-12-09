@@ -2611,6 +2611,52 @@ returned so healthy monitors add no sidebar rows."
           (push (cons name (string-trim err)) out))))
     (nreverse out)))
 
+(defvar decknix--layout-disk-info-function
+  (lambda () (ignore-errors (file-system-info (expand-file-name "~"))))
+  "Function returning `(TOTAL FREE AVAIL)' bytes for the home volume, or nil.
+Replaceable in ERT tests.")
+
+(defun decknix--layout-format-disk-line (info width)
+  "Format `(TOTAL FREE AVAIL)' disk INFO as a compact sidebar line fitted to WIDTH.  Pure."
+  (when (and (listp info) (>= (length info) 3))
+    (let* ((total (float (or (nth 0 info) 0)))
+           (avail (float (or (nth 2 info) (nth 1 info) 0))))
+      (when (> total 0.0)
+        (let* ((gib 1073741824.0)
+               (total-g (/ total gib))
+               (avail-g (/ avail gib))
+               (used-g (max 0.0 (- total-g avail-g)))
+               (pct (min 100 (max 0 (round (* 100.0 (/ used-g total-g))))))
+               (face (cond
+                      ((>= pct 92) '(:foreground "#ff5f5f" :weight bold))
+                      ((>= pct 80) 'warning)
+                      (t 'font-lock-comment-face)))
+               (icon-color (cond
+                            ((>= pct 92) "#ff5f5f")
+                            ((>= pct 80) "#e0af68")
+                            (t "#7aa2f7")))
+               (lead (if (bound-and-true-p decknix-sidebar-use-nerd-icons)
+                         (concat " " (decknix--layout-nerd-icon #xf0a0 icon-color) "  disk")
+                       "   disk"))
+               (right (format "%dG free · %d%%" (round avail-g) pct))
+               (avail-w (max 24 (or width 48)))
+               (pad (max 1 (- avail-w (string-width lead) (string-width right)))))
+          (propertize
+           (concat (propertize lead 'face 'font-lock-comment-face)
+                   (make-string pad ?\s)
+                   (propertize right 'face face))
+           'help-echo (format "Disk (/): %.1f GiB free · %.1f / %.1f GiB used (%d%%)\nReclaim space: nix-collect-garbage --delete-older-than 3d && uv cache prune"
+                              avail-g used-g total-g pct)))))))
+
+(defun decknix--layout-render-disk (line-num width)
+  "Insert a compact 1-line Disk status footer at the bottom of the sidebar.  Returns LINE-NUM."
+  (when-let* ((info (and (functionp decknix--layout-disk-info-function)
+                         (funcall decknix--layout-disk-info-function)))
+              (line (decknix--layout-format-disk-line info width)))
+    (insert "\n" line "\n")
+    (setq line-num (+ line-num 2)))
+  line-num)
+
 (defun decknix--layout-render-tokens (line-num width)
   "Render the Tokens section: model quotas, breakdown sub-rows, and failing hub monitors.
 Returns LINE-NUM.  Reads what the hub daemon last wrote plus cached JSONL
@@ -2678,6 +2724,7 @@ breakdown (`deckmacs-token-usage'), so painting it costs no network."
                      (max 24 (or width 48)) nil nil "…")))
           (insert (propertize line 'face 'error 'help-echo (cdr pair)) "\n")
           (setq line-num (1+ line-num))))))
+  (setq line-num (decknix--layout-render-disk line-num width))
   line-num)
 
 ;; --- legend -------------------------------------------------------------
