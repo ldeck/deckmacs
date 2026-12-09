@@ -273,6 +273,7 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
   "Return a compact action/reason tag for ITEM's `last_event', or nil.  Pure."
   (pcase (alist-get 'last_event item)
     ("kargo.prd_ready"          "prd⇢")
+    ("kargo.pr_open"            "pr-open")
     ("kargo.promoting"          "kargo")
     ("kargo.build_failed"       "build✗")
     ("kargo.dev_stg_reverify"   "reverify")
