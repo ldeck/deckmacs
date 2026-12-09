@@ -1481,8 +1481,9 @@ less than `decknix-agent-dispatch-rescan-interval' seconds before NOW."
 
 (defun decknix-agent-dispatch-select-overflow-lanes (lanes warm-cap idle-threshold now)
   "Return the buffers from LANES to retire as idle overflow at NOW.  Pure.
-LANES is a list of plists (:buffer :lane-num :idle-since :busy :unsent
-:visible :queued :protected).  Never retires when total lanes <= WARM-CAP."
+LANES is a list of plists (:buffer :lane-num :idle-since :busy :asking :unsent
+:visible :queued :protected).  Never retires when total lanes <= WARM-CAP or
+when a lane is busy, asking the human, visible, has unsent/queued input, or is protected."
   (let ((excess (- (length lanes) warm-cap)))
     (when (> excess 0)
       (let* ((eligible
@@ -1490,6 +1491,7 @@ LANES is a list of plists (:buffer :lane-num :idle-since :busy :unsent
                (lambda (l)
                  (let ((since (plist-get l :idle-since)))
                    (and (not (plist-get l :busy))
+                        (not (plist-get l :asking))
                         (not (plist-get l :unsent))
                         (not (plist-get l :visible))
                         (zerop (or (plist-get l :queued) 0))
@@ -1529,11 +1531,17 @@ LANES is a list of plists (:buffer :lane-num :idle-since :busy :unsent
                         (sid (ignore-errors
                                (funcall decknix-agent-dispatch-session-id-function buf)))
                         (act (and (local-variable-p 'decknix-agent-session-export--last-activity buf)
-                                  (buffer-local-value 'decknix-agent-session-export--last-activity buf))))
+                                  (buffer-local-value 'decknix-agent-session-export--last-activity buf)))
+                        (asking (or (and (local-variable-p 'decknix--agent-turn-question buf)
+                                         (buffer-local-value 'decknix--agent-turn-question buf))
+                                    (and (fboundp 'decknix-agent-buffer-status)
+                                         (member (ignore-errors (decknix-agent-buffer-status buf))
+                                                 '("asking" "waiting"))))))
                    (list :buffer buf
                          :lane-num (decknix-agent-dispatch--lane-number tags)
                          :idle-since act
                          :busy (decknix-agent-dispatch--busy-p buf)
+                         :asking (and asking t)
                          :unsent (decknix-agent-dispatch--unsent-input-p buf)
                          :visible (and (get-buffer-window buf t) t)
                          :queued (if sid (decknix-agent-dispatch-waiting-count sid) 0)

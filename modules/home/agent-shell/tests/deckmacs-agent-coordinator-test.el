@@ -158,7 +158,7 @@
           (with-current-buffer c1
             (setq-local decknix--agent-conv-key "conv-c1")
             (deckmacs-coordinator-mode 1)
-            (deckmacs-coordinator-engine-configure '("v8") 8 4))
+            (deckmacs-coordinator-engine-configure '("v8") 8 8))
           (with-current-buffer c2
             (setq-local decknix--agent-conv-key "conv-c2")
             (deckmacs-coordinator-mode 1)
@@ -170,8 +170,8 @@
                                          (deckmacs-coordinator-lanes-for c2))))
           (should (eq c1 (deckmacs-coordinator-parent-for l1)))
           (should (eq c2 (deckmacs-coordinator-parent-for l2)))
-          ;; Global warm-lanes is summed (4 + 2 = 6), NOT overwritten down to 2!
-          (should (= 6 decknix-agent-dispatch-warm-lanes))
+          ;; Global warm-lanes is summed (8 + 2 = 10), NEVER lowered below 8!
+          (should (= 10 decknix-agent-dispatch-warm-lanes))
           ;; Persistence across simulated restart: fresh buffer with conv-c2 restores mode & vtx+cdx spec
           (let ((c2-restarted (generate-new-buffer "*Claude: helix/nix/rea-restored*")))
             (unwind-protect

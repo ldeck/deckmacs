@@ -74,7 +74,7 @@ Nil means unbounded dynamic scaling."
   :type '(choice integer (const :tag "Unbounded" nil))
   :group 'deckmacs-coordinator)
 
-(defcustom deckmacs-coordinator-default-warm-lanes 4
+(defcustom deckmacs-coordinator-default-warm-lanes 8
   "Default number of warm idle lanes retained before idle reaping."
   :type 'integer
   :group 'deckmacs-coordinator)
