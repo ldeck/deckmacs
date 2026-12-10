@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v30
+
+      - name: Check flake structure and Nix syntax
+        run: |
+          nix flake show --no-write-lock-file
+          find . -name '*.nix' -print0 | xargs -0 -n1 nix-instantiate --parse >/dev/null
+
+      - name: Validate contract JSON
+        run: |
+          nix run --inputs-from . nixpkgs#jq -- -e '.schema_version >= 1' contract/decknix-contract.json >/dev/null
+
+      - name: Build docs book
+        run: nix run --inputs-from . nixpkgs#mdbook -- build docs
