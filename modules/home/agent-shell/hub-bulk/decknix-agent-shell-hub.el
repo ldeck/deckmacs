@@ -386,7 +386,7 @@ backend surfaces first."
   '("github-reviews.json" "github-wip.json" "meta.json" "jira-tasks.json"
     "teamcity-builds.json" "teamcity-deploys.json" "kargo-stages.json"
     "github-issues.json" "task-chores.json" "token-quotas.json"
-    "pipeline.json" "llm-confidence.json")
+    "pipeline.json" "llm-confidence.json" "flake-inputs.json")
   "Hub feed files verified by the stat-only mtime fallback timer.")
 
 (defun decknix--hub-check-mtimes ()

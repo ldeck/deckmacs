@@ -2454,6 +2454,17 @@ let
     ];
   };
 
+  # Sidebar `Inputs' footer + `*Flake Inputs*' workbench over
+  # `~/.config/decknix/hub/flake-inputs.json' written by `decknix inputs status'.
+  deckmacs-flake-inputs-el = mkEmacsTestedPackage {
+    pname = "deckmacs-flake-inputs";
+    src = ./agent-shell/flake-inputs;
+    packageRequires = [ ];
+    testFiles = [
+      "deckmacs-flake-inputs-test.el"
+    ];
+  };
+
   # Remembers which PR a branch had, so a merged worktree stops rendering
   # as `wip' with its number thrown away.  `wip' is meant to mean "not yet
   # promoted to a PR"; it also meant "PR merged", because a placeholder row
@@ -3945,6 +3956,7 @@ in
           deckmacs-agent-coordinator-el
           deckmacs-token-usage-el
           deckmacs-sidebar-pipeline-el
+          deckmacs-flake-inputs-el
           decknix-hub-wt-stale-el
           decknix-agent-welcome-el
           decknix-agent-turn-signals-el
@@ -4666,6 +4678,7 @@ in
         (require 'deckmacs-agent-coordinator nil t)
         (require 'deckmacs-token-usage nil t)
         (require 'deckmacs-sidebar-pipeline nil t)
+        (require 'deckmacs-flake-inputs nil t)
         ;; The URLs a session is handling: `C-c s O' / `U' / `<' / `>' in
         ;; every agent-shell buffer (bound with the rest of the local
         ;; `C-c s' map below), and `decknix-review-session-mode' switched on

@@ -2725,6 +2725,8 @@ breakdown (`deckmacs-token-usage'), so painting it costs no network."
           (insert (propertize line 'face 'error 'help-echo (cdr pair)) "\n")
           (setq line-num (1+ line-num))))))
   (setq line-num (decknix--layout-render-disk line-num width))
+  (when (fboundp 'deckmacs-flake-inputs-render-footer)
+    (setq line-num (deckmacs-flake-inputs-render-footer line-num width)))
   line-num)
 
 ;; --- legend -------------------------------------------------------------
