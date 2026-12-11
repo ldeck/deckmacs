@@ -837,8 +837,7 @@ truncated."
   "Locate the local review worktree or primary checkout for OWNER/REPO#NUMBER."
   (let* ((roots (append (when (boundp 'decknix-agent-workspace-root)
                           (list (expand-file-name decknix-agent-workspace-root)))
-                        (list (expand-file-name "~/Code/nurturecloud")
-                              (expand-file-name "~/Code"))))
+                        (list (expand-file-name "~/Code"))))
          (candidates
           (cl-mapcan
            (lambda (root)
@@ -1011,9 +1010,51 @@ truncated."
       (message "Dropped inline comment on %s:%s"
                (alist-get 'path removed) (alist-get 'line removed)))))
 
-(defvar decknix-pr-review-view-execute-command
-  (expand-file-name "~/Code/examplecloud/.nc-tools/bin/pr-review-execute")
-  "Path to `pr-review-execute' used by `C-c C-c' (`decknix-pr-review-view-submit').")
+(defvar decknix-agent-workspace-root)
+
+(defcustom decknix-pr-review-view-execute-command nil
+  "Optional path to `pr-review-execute' used by `C-c C-c' (`decknix-pr-review-view-submit').
+When nil, resolves `pr-review-execute' on `PATH' or under
+`decknix-agent-workspace-root' (`.nc-tools/bin/pr-review-execute')."
+  :type '(choice (const :tag "Auto-detect" nil) file)
+  :group 'decknix-pr-review-view)
+
+(defun decknix-pr-review-view--resolve-execute-command (&optional workspace-root)
+  "Return an executable path to `pr-review-execute', or nil."
+  (let* ((ws (or workspace-root
+                 (and (boundp 'decknix-agent-workspace-root)
+                      (symbol-value 'decknix-agent-workspace-root))))
+         (candidates
+          (delq nil
+                (list (and (stringp decknix-pr-review-view-execute-command)
+                           (expand-file-name decknix-pr-review-view-execute-command))
+                      (executable-find "pr-review-execute")
+                      (and (stringp ws)
+                           (expand-file-name ".nc-tools/bin/pr-review-execute" ws))))))
+    (seq-find #'file-executable-p candidates)))
+
+(defun decknix-pr-review-view--gh-review-payload (plan)
+  "Build a GitHub Pull Request Review REST API payload alist from PLAN.  Pure.
+Includes `comments' when `inline_comments' is non-empty so the `gh api'
+fallback never drops inline comments."
+  (let* ((verdict (or (alist-get 'verdict plan) "APPROVE"))
+         (body (or (alist-get 'body plan) "LGTM."))
+         (inline (alist-get 'inline_comments plan))
+         (comments
+          (vconcat
+           (mapcar (lambda (c)
+                     (let ((line-val (alist-get 'line c)))
+                       (list (cons 'path (or (alist-get 'path c) ""))
+                             (cons 'line (if (numberp line-val)
+                                             line-val
+                                           (string-to-number (format "%s" (or line-val 1)))))
+                             (cons 'side (or (alist-get 'side c) "RIGHT"))
+                             (cons 'body (or (alist-get 'body c) "")))))
+                   (if (vectorp inline) (append inline nil) inline)))))
+    (append (list (cons 'event verdict)
+                  (cons 'body body))
+            (when (> (length comments) 0)
+              (list (cons 'comments comments))))))
 
 (defun decknix-pr-review-view--session-buffers-for (owner repo number)
   "Return all live `agent-shell-mode' buffers reviewing OWNER/REPO#NUMBER."
@@ -1137,46 +1178,75 @@ stay open until replies arrive)."
                    (length inline) (if (= (length inline) 1) "" "s")
                    (length reactions) (if (= (length reactions) 1) "" "s")
                    owner repo number))
-      (if (and (file-executable-p decknix-pr-review-view-execute-command)
-               (file-readable-p ctx-file))
-          (let ((out (generate-new-buffer " *pr-review-submit*")))
-            (message "Submitting review for %s/%s#%s via pr-review-execute..." owner repo number)
-            (make-process
-             :name "pr-review-submit" :buffer out
-             :command (list decknix-pr-review-view-execute-command
-                            "--context" ctx-file
-                            "--no-ai-attribution"
-                            plan-file)
-             :connection-type 'pipe :noquery t
-             :sentinel (lambda (proc _ev)
-                         (unless (process-live-p proc)
-                           (let ((code (process-exit-status proc))
-                                 (txt (with-current-buffer out (string-trim (buffer-string)))))
-                             (kill-buffer out)
-                             (if (eql code 0)
-                                 (progn
-                                   (decknix-pr-review-view--mark-submitted owner repo number verdict (length inline))
-                                   (message "Submitted %s on %s/%s#%s" verdict owner repo number)
-                                   (when (buffer-live-p buf)
-                                     (with-current-buffer buf (decknix-pr-review-view-refresh))))
-                               (message "Review submit failed (%d): %s" code txt)))))))
-        (let ((flag (pcase verdict
-                      ("APPROVE" "--approve")
-                      ("REQUEST_CHANGES" "--request-changes")
-                      (_ "--comment")))
-              (body (or (alist-get 'body plan) "LGTM.")))
-          (funcall decknix-pr-review-view-gh-function
-                   (list "pr" "review" (format "%s" number)
-                         "-R" (format "%s/%s" owner repo)
-                         flag "-b" body)
-                   (lambda (ok text)
-                     (if ok
-                         (progn
-                           (decknix-pr-review-view--mark-submitted owner repo number verdict (length inline))
-                           (message "Submitted %s on %s/%s#%s" verdict owner repo number)
-                           (when (buffer-live-p buf)
-                             (with-current-buffer buf (decknix-pr-review-view-refresh))))
-                       (message "gh pr review failed: %s" (string-trim text))))))))))
+      (let ((exec-cmd (decknix-pr-review-view--resolve-execute-command)))
+        (if (and exec-cmd (file-readable-p ctx-file))
+            (let ((out (generate-new-buffer " *pr-review-submit*")))
+              (message "Submitting review for %s/%s#%s via %s..."
+                       owner repo number (file-name-nondirectory exec-cmd))
+              (make-process
+               :name "pr-review-submit" :buffer out
+               :command (list exec-cmd
+                              "--context" ctx-file
+                              "--no-ai-attribution"
+                              plan-file)
+               :connection-type 'pipe :noquery t
+               :sentinel (lambda (proc _ev)
+                           (unless (process-live-p proc)
+                             (let ((code (process-exit-status proc))
+                                   (txt (with-current-buffer out (string-trim (buffer-string)))))
+                               (kill-buffer out)
+                               (if (eql code 0)
+                                   (progn
+                                     (decknix-pr-review-view--mark-submitted owner repo number verdict (length inline))
+                                     (message "Submitted %s (%d inline) on %s/%s#%s"
+                                              verdict (length inline) owner repo number)
+                                     (when (buffer-live-p buf)
+                                       (with-current-buffer buf (decknix-pr-review-view-refresh))))
+                                 (message "Review submit failed (%d): %s" code txt)))))))
+          (if (null inline)
+              (let ((flag (pcase verdict
+                            ("APPROVE" "--approve")
+                            ("REQUEST_CHANGES" "--request-changes")
+                            (_ "--comment")))
+                    (body (or (alist-get 'body plan) "LGTM.")))
+                (funcall decknix-pr-review-view-gh-function
+                         (list "pr" "review" (format "%s" number)
+                               "-R" (format "%s/%s" owner repo)
+                               flag "-b" body)
+                         (lambda (ok text)
+                           (if ok
+                               (progn
+                                 (decknix-pr-review-view--mark-submitted owner repo number verdict 0)
+                                 (message "Submitted %s on %s/%s#%s" verdict owner repo number)
+                                 (when (buffer-live-p buf)
+                                   (with-current-buffer buf (decknix-pr-review-view-refresh))))
+                             (message "gh pr review failed: %s" (string-trim text))))))
+            ;; Never drop inline comments: submit atomically through GitHub Reviews REST API.
+            (let* ((payload-file (make-temp-file "pr-review-payload-" nil ".json"))
+                   (payload-json (json-serialize
+                                  (decknix-pr-review-view--gh-review-payload plan)
+                                  :null-object nil :false-object :false)))
+              (with-temp-file payload-file
+                (insert payload-json "\n"))
+              (message "Submitting %s with %d inline comment(s) on %s/%s#%s via gh api..."
+                       verdict (length inline) owner repo number)
+              (funcall decknix-pr-review-view-gh-function
+                       (list "api"
+                             (format "repos/%s/%s/pulls/%s/reviews" owner repo number)
+                             "--method" "POST"
+                             "--input" payload-file)
+                       (lambda (ok text)
+                         (ignore-errors (delete-file payload-file))
+                         (if ok
+                             (progn
+                               (decknix-pr-review-view--mark-submitted
+                                owner repo number verdict (length inline))
+                               (message "Submitted %s (%d inline) on %s/%s#%s"
+                                        verdict (length inline) owner repo number)
+                               (when (buffer-live-p buf)
+                                 (with-current-buffer buf (decknix-pr-review-view-refresh))))
+                           (message "gh api review submit failed (inline comments NOT dropped): %s"
+                                    (string-trim text))))))))))))
 
 (defun decknix-pr-review-view--html-escape (s)
   "HTML-escape string S.  Pure."

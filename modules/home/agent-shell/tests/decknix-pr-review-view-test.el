@@ -326,5 +326,63 @@
         (should (equal '("pr" "merge" "91" "-R" "acme/widgets" "--squash" "--auto")
                        (nth 1 ordered)))))))
 
+(ert-deftest decknix-prv--resolve-execute-command-and-gh-api-preserves-inline ()
+  "Auto-detects workspace pr-review-execute; gh fallback posts inline comments via REST API."
+  (let* ((tmp-ws (make-temp-file "prv-ws-" t))
+         (bin-dir (expand-file-name ".nc-tools/bin" tmp-ws))
+         (fake-exec (expand-file-name "pr-review-execute" bin-dir))
+         (tmp-state (make-temp-file "prv-state-" t))
+         (decknix-pr-review-view-state-root (file-name-as-directory tmp-state))
+         (decknix-pr-review-view-execute-command nil)
+         (decknix-agent-workspace-root tmp-ws)
+         (captured-args nil)
+         (captured-payload nil))
+    (unwind-protect
+        (progn
+          ;; 1. Auto-detects .nc-tools/bin/pr-review-execute under workspace root
+          (make-directory bin-dir t)
+          (with-temp-file fake-exec (insert "#!/bin/sh\nexit 0\n"))
+          (set-file-modes fake-exec #o755)
+          (should (equal fake-exec (decknix-pr-review-view--resolve-execute-command tmp-ws)))
+          ;; 2. When ctx.json / executor unavailable, fallback posts inline comments via gh api
+          (let ((decknix-pr-review-view-execute-command "/nonexistent/pr-review-execute")
+                (decknix-agent-workspace-root "/nonexistent")
+                (plan '((verdict . "APPROVE")
+                        (body . "LGTM + 2 inline comments")
+                        (inline_comments
+                         ((path . "src/A.kt") (line . 47) (body . "question: intended?"))
+                         ((path . "src/B.kt") (line . 27) (body . "nit: roman numerals")))
+                        (bot_reactions . nil))))
+            (with-temp-buffer
+              (decknix-pr-review-view-mode)
+              (setq decknix-pr-review-view--pr '("acme" "widgets" 22678 nil)
+                    decknix-pr-review-view--data (list :plan plan
+                                                       :plan-path (expand-file-name "plan.json" tmp-state)))
+              (let ((decknix-pr-review-view-gh-function
+                     (lambda (args cb)
+                       (setq captured-args args)
+                       (let ((idx (cl-position "--input" args :test #'equal)))
+                         (when idx
+                           (setq captured-payload
+                                 (json-parse-string
+                                  (with-temp-buffer
+                                    (insert-file-contents (nth (1+ idx) args))
+                                    (buffer-string))
+                                  :object-type 'alist :array-type 'list))))
+                       (funcall cb t "{}"))))
+                (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t))
+                          ((symbol-function 'executable-find) (lambda (_) nil))
+                          ((symbol-function 'decknix-pr-review-view--mark-submitted) #'ignore)
+                          ((symbol-function 'decknix-pr-review-view-refresh) #'ignore))
+                  (decknix-pr-review-view-submit))))
+            (should (equal "api" (nth 0 captured-args)))
+            (should (equal "repos/acme/widgets/pulls/22678/reviews" (nth 1 captured-args)))
+            (should (equal "APPROVE" (alist-get 'event captured-payload)))
+            (should (= 2 (length (alist-get 'comments captured-payload))))
+            (should (equal "src/A.kt" (alist-get 'path (nth 0 (alist-get 'comments captured-payload)))))
+            (should (equal 47 (alist-get 'line (nth 0 (alist-get 'comments captured-payload)))))))
+      (ignore-errors (delete-directory tmp-ws t))
+      (ignore-errors (delete-directory tmp-state t)))))
+
 (provide 'decknix-pr-review-view-test)
 ;;; decknix-pr-review-view-test.el ends here
