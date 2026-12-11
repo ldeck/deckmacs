@@ -104,7 +104,24 @@ blocked in the event router (`WIP' already lists open PRs awaiting review)."
 (defvar deckmacs-sidebar-pipeline-send-function
   #'deckmacs-sidebar-pipeline--default-send
   "Function `(LANE-TAG MESSAGE)' used by `deckmacs-sidebar-pipeline-nudge-lane'.
- replaceable in ERT tests so tests never invoke external processes.")
+Replaceable in ERT tests so tests never invoke external processes.")
+
+(defvar deckmacs-sidebar-pipeline-buffers-function
+  (lambda ()
+    (if (fboundp 'agent-shell-buffers)
+        (agent-shell-buffers)
+      (cl-remove-if-not
+       (lambda (b)
+         (with-current-buffer b
+           (derived-mode-p 'agent-shell-mode)))
+       (buffer-list))))
+  "Zero-arg function returning live agent-shell buffers.  Replaceable in tests.")
+
+(declare-function agent-shell-buffers "ext:agent-shell")
+(declare-function decknix-sidebar-goto-buffer "decknix-agent-shell-workspace" (buf))
+(declare-function decknix--agent-tags-for-buffer "decknix-agent-tags-read" (buf))
+(declare-function decknix-pr-review-view-open "decknix-pr-review-view"
+                  (owner repo number &optional url))
 
 ;; ── Pure Parsing & Formatting ────────────────────────────────────────
 
@@ -385,7 +402,7 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
             (push (concat (propertize line
                                       'deckmacs-pipeline-item item
                                       'decknix-hub-url (alist-get 'url (alist-get 'links item))
-                                      'help-echo (format "%s\nstage: %s (%s)\nnext: %s\nRET jump · o browse · i history · n nudge · p toggle rule"
+                                      'help-echo (format "%s\nstage: %s (%s)\nnext: %s\nRET action menu (jump/history/nudge/ack/review) · M-RET open URL"
                                                          (or (alist-get 'title item) "")
                                                          (or (alist-get 'stage item) "")
                                                          (or (alist-get 'last_event item) "")
@@ -419,7 +436,7 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
                 (push (concat (propertize line
                                           'deckmacs-pipeline-item item
                                           'decknix-hub-url (alist-get 'url (alist-get 'links item))
-                                          'help-echo (format "%s\nstage: %s (%s)\nnext: %s\nRET jump · o browse · i history · n nudge · p toggle rule"
+                                          'help-echo (format "%s\nstage: %s (%s)\nnext: %s\nRET action menu (jump/history/nudge/ack/review) · M-RET open URL"
                                                              (or (alist-get 'title item) "")
                                                              (or (alist-get 'stage item) "")
                                                              (or (alist-get 'last_event item) "")
@@ -538,6 +555,157 @@ Returns nil when FILE does not exist, `(:corrupt t)' when invalid JSON, or the a
              rule-name
              (if (member rule-name now-disabled) "PAUSED" "RESUMED"))
     (not (member rule-name now-disabled))))
+
+(defun deckmacs-sidebar-pipeline--extract-kargo-stage (item)
+  "Extract the Kargo stage name from ITEM's `blocked_reason' or `next_action', or nil."
+  (let ((reason (or (alist-get 'blocked_reason item) ""))
+        (next (or (alist-get 'next_action item) "")))
+    (cond
+     ((string-match "Kargo failed:[ \t]*\\([a-z0-9-]+\\)" reason)
+      (match-string 1 reason))
+     ((string-match "\\b\\([a-z]+-\\(?:dev\\|stg\\|prd\\)\\)\\b" reason)
+      (match-string 1 reason))
+     ((string-match "\\b\\([a-z]+-\\(?:dev\\|stg\\|prd\\)\\)\\b" next)
+      (match-string 1 next))
+     (t nil))))
+
+(defun deckmacs-sidebar-pipeline--buffer-tags (buf)
+  "Return lowercase tag list for BUF."
+  (mapcar #'downcase
+          (cond
+           ((fboundp 'decknix--agent-tags-for-buffer)
+            (or (decknix--agent-tags-for-buffer buf) nil))
+           ((buffer-live-p buf)
+            (with-current-buffer buf
+              (if (boundp 'decknix--agent-tags) decknix--agent-tags nil)))
+           (t nil))))
+
+(defun deckmacs-sidebar-pipeline-find-session-buffers (item &optional buffers)
+  "Return ordered live session buffers responsible for pipeline ITEM.
+Priority: (1) explicit `item.lane', (2) sessions matching PR `#number',
+ticket `key', or repo slug, (3) live coordinator sessions."
+  (let* ((bufs (or buffers (funcall deckmacs-sidebar-pipeline-buffers-function)))
+         (lane (alist-get 'lane item))
+         (lane-low (and (stringp lane) (not (string-empty-p lane)) (downcase lane)))
+         (role (alist-get 'role item))
+         (role-low (and (stringp role) (not (string-empty-p role)) (downcase role)))
+         (key (alist-get 'key item))
+         (key-low (and (stringp key) (not (string-empty-p key)) (downcase key)))
+         (num (alist-get 'number item))
+         (num-tag (and num (format "#%s" num)))
+         (repo-full (or (alist-get 'repo item) ""))
+         (repo-short (downcase (if (string-match "/\\([^/]+\\)\\'" repo-full)
+                                   (match-string 1 repo-full)
+                                 repo-full)))
+         (exact nil)
+         (related nil)
+         (coords nil))
+    (dolist (b bufs)
+      (when (buffer-live-p b)
+        (let* ((bname (downcase (buffer-name b)))
+               (tags (deckmacs-sidebar-pipeline--buffer-tags b))
+               (is-coord (or (member "coordinator" tags)
+                             (string-match-p "coordinator" bname)
+                             (with-current-buffer b
+                               (bound-and-true-p deckmacs-coordinator-mode)))))
+          (cond
+           ((and lane-low (or (member lane-low tags)
+                              (string-match-p (regexp-quote lane-low) bname)))
+            (push b exact))
+           ((or (and num-tag (or (member num-tag tags)
+                                 (string-match-p (regexp-quote num-tag) bname)))
+                (and key-low (or (member key-low tags)
+                                 (string-match-p (regexp-quote key-low) bname)))
+                (and (not (string-empty-p repo-short))
+                     (or (member repo-short tags)
+                         (string-match-p (regexp-quote repo-short) bname)))
+                (and role-low (member role-low tags)))
+            (push b related))
+           (is-coord
+            (push b coords))))))
+    (delete-dups (append (nreverse exact) (nreverse related) (nreverse coords)))))
+
+;;;###autoload
+(defun deckmacs-sidebar-pipeline-jump-to-session (&optional item)
+  "Jump to the live session responsible for pipeline ITEM (or prompt if several)."
+  (interactive)
+  (let* ((it (or item (deckmacs-sidebar-pipeline-item-at-point)))
+         (matches (deckmacs-sidebar-pipeline-find-session-buffers it)))
+    (cond
+     ((null matches)
+      (user-error "No live session or coordinator found for %s"
+                  (or (alist-get 'id it) "this item")))
+     ((= (length matches) 1)
+      (let ((buf (car matches)))
+        (if (fboundp 'decknix-sidebar-goto-buffer)
+            (decknix-sidebar-goto-buffer buf)
+          (pop-to-buffer buf))))
+     (t
+      (let* ((choices (mapcar (lambda (b) (cons (buffer-name b) b)) matches))
+             (pick (completing-read "Jump to session: " (mapcar #'car choices) nil t))
+             (buf (cdr (assoc pick choices))))
+        (when (buffer-live-p buf)
+          (if (fboundp 'decknix-sidebar-goto-buffer)
+              (decknix-sidebar-goto-buffer buf)
+            (pop-to-buffer buf))))))))
+
+;;;###autoload
+(defun deckmacs-sidebar-pipeline-open-pr-review (&optional item)
+  "Open `*PR Review*' workbench for pipeline ITEM."
+  (interactive)
+  (let* ((it (or item (deckmacs-sidebar-pipeline-item-at-point)))
+         (repo-full (or (alist-get 'repo it) ""))
+         (num (alist-get 'number it))
+         (url (alist-get 'url (alist-get 'links it))))
+    (unless (and (string-match "\\`\\([^/]+\\)/\\([^/]+\\)\\'" repo-full) num)
+      (user-error "Pipeline item has no owner/repo#number"))
+    (unless (fboundp 'decknix-pr-review-view-open)
+      (user-error "PR review view is not loaded"))
+    (decknix-pr-review-view-open (match-string 1 repo-full)
+                                 (match-string 2 repo-full)
+                                 num url)))
+
+;;;###autoload
+(defun deckmacs-sidebar-pipeline-ack-item (&optional item)
+  "Acknowledge / snooze pipeline ITEM via `decknix router ack' asynchronously."
+  (interactive)
+  (let* ((it (or item (deckmacs-sidebar-pipeline-item-at-point)))
+         (repo (or (alist-get 'repo it) ""))
+         (num (alist-get 'number it))
+         (subject (if (and (not (string-empty-p repo)) num)
+                      (format "%s#%s" repo num)
+                    (or (alist-get 'id it) "")))
+         (stage (deckmacs-sidebar-pipeline--extract-kargo-stage it))
+         (rule (alist-get 'last_event it))
+         (reason (read-string (format "Ack reason for %s%s: "
+                                      subject
+                                      (if stage (format " (stage %s)" stage) ""))
+                              (if stage (format "acknowledged %s alert" stage) "acknowledged"))))
+    (when (string-empty-p (string-trim reason))
+      (user-error "Ack reason cannot be empty"))
+    (let* ((exe (or (executable-find "decknix") "decknix"))
+           (args (append (list "router" "ack" subject)
+                         (when stage (list "--stage" stage))
+                         (when (and (not stage) (stringp rule) (not (string-empty-p rule)))
+                           (list "--rule" rule))
+                         (list "--reason" reason))))
+      (make-process
+       :name "decknix-router-ack"
+       :buffer (get-buffer-create " *decknix-router-ack*")
+       :command (cons exe args)
+       :noquery t
+       :sentinel
+       (lambda (proc _ev)
+         (when (memq (process-status proc) '(exit signal))
+           (if (= (process-exit-status proc) 0)
+               (progn
+                 (make-process
+                  :name "decknix-router-tick-after-ack"
+                  :command (list exe "router" "tick")
+                  :noquery t)
+                 (message "Acknowledged %s%s; refreshing pipeline..."
+                          subject (if stage (format " (%s)" stage) "")))
+             (message "decknix router ack failed (see *decknix-router-ack*)"))))))))
 
 (provide 'deckmacs-sidebar-pipeline)
 ;;; deckmacs-sidebar-pipeline.el ends here

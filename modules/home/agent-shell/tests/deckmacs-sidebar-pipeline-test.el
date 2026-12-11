@@ -133,5 +133,43 @@
           (should (deckmacs-sidebar-pipeline-toggle-rule "pr.merge_ready" tmp-cfg)))
       (ignore-errors (delete-file tmp-cfg)))))
 
+(ert-deftest deckmacs-sidebar-pipeline-resolves-session-and-kargo-stage ()
+  "Pipeline items resolve owning lane -> matching PR/key/repo -> coordinator, and extract Kargo stage."
+  (let ((b-lane (generate-new-buffer "*Claude: hx/us/lane-04*"))
+        (b-coord (generate-new-buffer "*Claude: coordinator/hx/us*"))
+        (b-other (generate-new-buffer "*Claude: unrelated/repo*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer b-lane
+            (setq-local decknix--agent-tags '("lane-04" "us" "hx")))
+          (with-current-buffer b-coord
+            (setq-local decknix--agent-tags '("coordinator" "hx" "us")))
+          (with-current-buffer b-other
+            (setq-local decknix--agent-tags '("other")))
+          (let ((bufs (list b-other b-coord b-lane)))
+            ;; 1. Explicit lane wins first, coordinator included after
+            (let ((m1 (deckmacs-sidebar-pipeline-find-session-buffers
+                       '((repo . "acme/widgets") (number . 559) (lane . "lane-04"))
+                       bufs)))
+              (should (eq b-lane (car m1)))
+              (should (memq b-coord m1))
+              (should-not (memq b-other m1)))
+            ;; 2. No explicit lane -> falls back to coordinator
+            (let ((m2 (deckmacs-sidebar-pipeline-find-session-buffers
+                       '((repo . "acme/address-normaliser") (number . 559) (key . "US-419")
+                         (blocked_reason . "Kargo failed: uk-prd"))
+                       bufs)))
+              (should (equal (list b-coord) m2)))
+            ;; 3. Stage extraction from blocked_reason
+            (should (equal "uk-prd"
+                           (deckmacs-sidebar-pipeline--extract-kargo-stage
+                            '((blocked_reason . "Kargo failed: uk-prd")))))
+            (should (equal "au-prd"
+                           (deckmacs-sidebar-pipeline--extract-kargo-stage
+                            '((next_action . "promote to au-prd")))))))
+      (kill-buffer b-lane)
+      (kill-buffer b-coord)
+      (kill-buffer b-other))))
+
 (provide 'deckmacs-sidebar-pipeline-test)
 ;;; deckmacs-sidebar-pipeline-test.el ends here

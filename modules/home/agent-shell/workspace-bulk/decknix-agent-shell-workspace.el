@@ -4775,6 +4775,83 @@ the uppercase category keys `R Review…' / `W Worktree…'.
     ("p" decknix--sb-act-people)]]
   [("q" "Cancel" transient-quit-all)])
 
+(declare-function deckmacs-sidebar-pipeline-jump-to-session "deckmacs-sidebar-pipeline" (&optional item))
+(declare-function deckmacs-sidebar-pipeline-inspect-history "deckmacs-sidebar-pipeline" (&optional item))
+(declare-function deckmacs-sidebar-pipeline-nudge-lane "deckmacs-sidebar-pipeline" (&optional item now))
+(declare-function deckmacs-sidebar-pipeline-ack-item "deckmacs-sidebar-pipeline" (&optional item))
+(declare-function deckmacs-sidebar-pipeline-open-pr-review "deckmacs-sidebar-pipeline" (&optional item))
+(declare-function deckmacs-sidebar-pipeline-toggle-rule "deckmacs-sidebar-pipeline" (rule-name &optional config-file))
+
+(defvar decknix--sidebar-pipeline-item-context nil
+  "Active pipeline item alist set by `decknix-sidebar-ret' for `decknix-sidebar-pipeline-menu'.")
+
+(defun decknix--sidebar-pipeline-description ()
+  "One-line transient heading for the active Pipeline row."
+  (let* ((it decknix--sidebar-pipeline-item-context)
+         (repo (or (alist-get 'repo it) ""))
+         (short (if (string-match "/\\([^/]+\\)\\'" repo) (match-string 1 repo) repo))
+         (num (alist-get 'number it))
+         (stage (or (alist-get 'stage it) "?"))
+         (reason (or (alist-get 'blocked_reason it)
+                     (alist-get 'stuck_reason it)
+                     (alist-get 'next_action it) "")))
+    (format "Pipeline: %s%s [%s]%s"
+            short (if num (format "#%s" num) "") stage
+            (if (string-empty-p reason) "" (format " · %s" reason)))))
+
+(transient-define-suffix decknix--sb-act-pipeline-jump ()
+  "Jump to the live session or coordinator owning this Pipeline item."
+  :description "Jump to owning session"
+  (interactive)
+  (deckmacs-sidebar-pipeline-jump-to-session decknix--sidebar-pipeline-item-context))
+
+(transient-define-suffix decknix--sb-act-pipeline-history ()
+  "Inspect the stage transition history for this Pipeline item."
+  :description "Inspect stage history"
+  (interactive)
+  (deckmacs-sidebar-pipeline-inspect-history decknix--sidebar-pipeline-item-context))
+
+(transient-define-suffix decknix--sb-act-pipeline-review ()
+  "Open `*PR Review*' workbench for this Pipeline item."
+  :description "Open *PR Review*"
+  (interactive)
+  (deckmacs-sidebar-pipeline-open-pr-review decknix--sidebar-pipeline-item-context))
+
+(transient-define-suffix decknix--sb-act-pipeline-nudge ()
+  "Confirm and nudge the lane/role responsible for this Pipeline item."
+  :description "Nudge lane / role"
+  (interactive)
+  (deckmacs-sidebar-pipeline-nudge-lane decknix--sidebar-pipeline-item-context))
+
+(transient-define-suffix decknix--sb-act-pipeline-ack ()
+  "Acknowledge / snooze this Pipeline item's alert via `decknix router ack'."
+  :description "Acknowledge / snooze alert"
+  (interactive)
+  (deckmacs-sidebar-pipeline-ack-item decknix--sidebar-pipeline-item-context))
+
+(transient-define-suffix decknix--sb-act-pipeline-toggle-rule ()
+  "Pause or resume a router rule in `~/.config/decknix/router.json'."
+  :description "Pause / resume router rule"
+  (interactive)
+  (call-interactively #'deckmacs-sidebar-pipeline-toggle-rule))
+
+(transient-define-prefix decknix-sidebar-pipeline-menu ()
+  "Action menu for a Pipeline row in `*Agent Sidebar*' (opened via RET)."
+  [:description decknix--sidebar-pipeline-description
+   ["Session & Inspect"
+    ("j" decknix--sb-act-pipeline-jump)
+    ("i" decknix--sb-act-pipeline-history)
+    ("v" decknix--sb-act-pipeline-review)]
+   ["Router Actions"
+    ("n" decknix--sb-act-pipeline-nudge)
+    ("a" decknix--sb-act-pipeline-ack)
+    ("p" decknix--sb-act-pipeline-toggle-rule)]
+   ["Navigate"
+    ("o" decknix--sb-act-open)
+    ("b" decknix--sb-act-browser)
+    ("c" decknix--sb-act-copy-url)]]
+  [("q" "Cancel" transient-quit-all)])
+
 (transient-define-prefix decknix-sidebar-task-menu ()
   "Action menu for a Tasks row (Jira issue).
 Per spec §3.7, `i investigate' graduated into `S Session…'.  The
@@ -5797,6 +5874,8 @@ directly — see `decknix-sidebar-primary-action'."
                          (get-text-property (point) 'agent-shell-workspace-buffer)))
          (lane-pills (get-text-property (line-beginning-position)
                                         'decknix-layout-lane-pills))
+         (pipeline-item (get-text-property (line-beginning-position)
+                                           'deckmacs-pipeline-item))
          ;; Session-first: a Reviews PR row with a live session goes to
          ;; it.  Only the layout's rows carry `decknix-layout-pr', so the
          ;; old Requests rows (type `review') keep their menu.
@@ -5835,6 +5914,14 @@ directly — see `decknix-sidebar-primary-action'."
      ((and ctx cmd)
       (setq decknix--sidebar-action-context ctx)
       (decknix--sidebar-call-transient cmd))
+     ((and pipeline-item (fboundp 'decknix-sidebar-pipeline-menu))
+      (setq decknix--sidebar-pipeline-item-context pipeline-item
+            decknix--sidebar-action-context
+            (list (cons 'decknix-hub-url
+                        (alist-get 'url (alist-get 'links pipeline-item)))
+                  (cons 'decknix-hub-repo (alist-get 'repo pipeline-item))
+                  (cons 'decknix-hub-number (alist-get 'number pipeline-item))))
+      (decknix--sidebar-call-transient #'decknix-sidebar-pipeline-menu))
      ;; Repos rows carry `decknix-repo-sync-problem' rather than a
      ;; `decknix-hub-type', so they matched no branch above and fell
      ;; through to a goto that has no branch for them either -- RET on a
