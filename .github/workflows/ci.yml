@@ -26,7 +26,7 @@ jobs:
 
       - name: Validate contract JSON
         run: |
-          nix run --inputs-from . nixpkgs#jq -- -e '.schema_version >= 1' contract/decknix-contract.json >/dev/null
+          nix run --inputs-from . nixpkgs#jq -- -e '.contractVersion != null and (.constants | length > 0)' contract/decknix-contract.json >/dev/null
 
       - name: Build docs book
         run: nix run --inputs-from . nixpkgs#mdbook -- build docs
