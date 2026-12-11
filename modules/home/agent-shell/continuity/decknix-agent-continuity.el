@@ -146,11 +146,20 @@ Not `let-alist': it binds every path up front, and ACP puts arrays
   "The stopReason of boundary LINE."
   (decknix--continuity-get (decknix--continuity-parse line) 'result 'stopReason))
 
-(defun decknix--continuity-turns (lines turns)
+(defcustom decknix-agent-continuity-max-window-bytes (* 16 1048576)
+  "Upper byte cap when `decknix-agent-continuity-render' widens the read window.
+Busy sessions can emit more than 1 MB of tool output right after `# client
+attached', pushing the attach marker (or every turn before it) outside the
+initial 1 MB tail.  Widening up to this cap recovers prior turns without
+reading a 200+ MB broker log whole."
+  :type 'integer :group 'decknix)
+
+(defun decknix--continuity-turns (lines turns &optional allow-no-marker)
   "Split broker log LINES into the last TURNS committed turns and any in flight.
 
 Reads the window ending at the last `# client attached' marker (everything
-after it is the live stream).  Returns a plist, or nil without a marker:
+after it is the live stream).  Returns a plist, or nil without a marker
+unless ALLOW-NO-MARKER is non-nil (in which case the end of LINES is used):
 
   :turns    oldest first, each (:notes NOTES :stop-reason SR :committed BOOL)
   :anchor   closing text of the committed turn just before the window, or nil
@@ -159,7 +168,8 @@ after it is the live stream).  Returns a plist, or nil without a marker:
 One extra turn is read and kept only as the anchor, so the first rendered
 turn's prompt can be bounded on both sides in the transcript."
   (let* ((vec (vconcat lines))
-         (end (decknix--agent-broker-attach-index vec)))
+         (end (or (decknix--agent-broker-attach-index vec)
+                  (and allow-no-marker (> (length vec) 0) (length vec)))))
     (when end
       (let ((start (decknix--agent-broker-window-start vec end (1+ turns)))
             (out nil) (cur nil) (pending nil) (i nil))
@@ -524,6 +534,38 @@ read itself on a megabyte."
     (setq-local decknix--agent-turn-closing-text (plist-get facts :text))
     (setq-local decknix--agent-turn-answered (plist-get facts :answered))))
 
+(declare-function decknix--agent-session-prepopulate "decknix-agent-shell-main-session" (sid &optional n))
+
+(defun decknix--continuity-read-page (log base-window turns)
+  "Read a continuity page from LOG starting with BASE-WINDOW bytes for TURNS.
+Returns `(WINDOW . PAGE)'.  Doubles the window up to
+`decknix-agent-continuity-max-window-bytes' when the initial tail has no
+`# client attached' marker or zero turns before it (e.g. a busy session
+that streamed >1 MB right after attach).  Falls back to parsing up to
+end-of-log if no attach marker was flushed yet."
+  (when (and log (file-readable-p log))
+    (let* ((size (or (file-attribute-size (file-attributes log)) 0))
+           (cap (max base-window decknix-agent-continuity-max-window-bytes))
+           (window base-window)
+           (lines nil)
+           (page nil)
+           (done nil))
+      (while (not done)
+        (setq lines (decknix--continuity-read-tail log window)
+              page (and lines (decknix--continuity-turns lines turns)))
+        (if (or (and page (plist-get page :turns))
+                (>= window size)
+                (>= window cap))
+            (setq done t)
+          (setq window (min cap (* 2 window)))))
+      (unless (and page (plist-get page :turns))
+        (let* ((fallback-lines (or lines (decknix--continuity-read-tail log base-window)))
+               (fallback-page (and fallback-lines
+                                   (decknix--continuity-turns fallback-lines turns t))))
+          (when (and fallback-page (plist-get fallback-page :turns))
+            (setq page fallback-page))))
+      (cons window page))))
+
 (defun decknix-agent-continuity-render (buffer)
   "Render BUFFER's restored conversation above its live prompt.
 Called from the queue.  Releases any live output held since the attach
@@ -533,10 +575,11 @@ below the history.  Returns the number of turns rendered."
            (held (apply #'append (agent-shell--pop-pending-restore state)))
            (key (bound-and-true-p decknix--agent-broker-key))
            (log (and key (decknix--agent-broker-log-path key)))
-           (window decknix-agent-broker-replay-window-bytes)
-           (lines (and log (decknix--continuity-read-tail log window)))
-           (page (and lines (decknix--continuity-turns
-                             lines decknix-agent-continuity-turns)))
+           (base-window decknix-agent-broker-replay-window-bytes)
+           (res (and log (decknix--continuity-read-page
+                          log base-window decknix-agent-continuity-turns)))
+           (window (or (car res) base-window))
+           (page (cdr res))
            (entries (and page (decknix--continuity-transcript decknix--continuity-provider)))
            (pairs (and page (decknix--continuity-pair
                              (plist-get page :turns) entries (plist-get page :anchor))))
@@ -551,6 +594,11 @@ below the history.  Returns the number of turns rendered."
                  (lambda (_state) 'full)))
         (agent-shell--render-pending-restore state))
       (map-put! state :pending-restore nil)
+      (when (and (null pairs)
+                 (fboundp 'decknix--agent-session-prepopulate))
+        (when-let* ((sid (ignore-errors (map-nested-elt state '(:session :id)))))
+          (ignore-errors
+            (decknix--agent-session-prepopulate sid decknix-agent-continuity-turns))))
       (when page
         (setq decknix--agent-broker-replay-window window
               decknix--agent-broker-replay-depth decknix-agent-continuity-turns))

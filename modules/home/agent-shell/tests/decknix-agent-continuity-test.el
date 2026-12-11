@@ -310,5 +310,32 @@ by count shifts every prompt one turn; anchoring does not."
             (cancel-timer decknix--continuity-timer)))
       (kill-buffer a) (kill-buffer b))))
 
+(ert-deftest decknix-cont/render-expands-window-past-large-post-attach-output ()
+  "When >window bytes arrived after `# client attached', render widens the window to recover prior turns."
+  (let ((lines (append (list (decknix-cont-test--chunk "prior-turn-visible")
+                             decknix-cont-test--stop
+                             "# client attached")
+                       (cl-loop for i below 60
+                                collect (decknix-cont-test--chunk
+                                         (format "live-burst-%d %s" i (make-string 200 ?y)))))))
+    (decknix-cont-test--with-session lines nil
+      (let ((decknix-agent-broker-replay-window-bytes 2048)
+            (decknix-agent-continuity-max-window-bytes 65536)
+            (decknix-agent-continuity-turns 2))
+        (decknix-agent-continuity-render (current-buffer))
+        (should (= decknix--continuity-rendered 1))
+        (should (member "prior-turn-visible" (decknix-cont-test--kinds rendered)))))))
+
+(ert-deftest decknix-cont/render-falls-back-when-attach-marker-missing ()
+  "When no `# client attached' marker was flushed before render, replay still restores recent turns."
+  (let ((lines (list (decknix-cont-test--chunk "recovered-without-marker")
+                     decknix-cont-test--stop)))
+    (decknix-cont-test--with-session lines nil
+      (let ((decknix-agent-broker-replay-window-bytes 4096)
+            (decknix-agent-continuity-turns 2))
+        (decknix-agent-continuity-render (current-buffer))
+        (should (= decknix--continuity-rendered 1))
+        (should (member "recovered-without-marker" (decknix-cont-test--kinds rendered)))))))
+
 (provide 'decknix-agent-continuity-test)
 ;;; decknix-agent-continuity-test.el ends here
