@@ -41,8 +41,18 @@
   "Runs `gh' with ARGS and calls CALLBACK with (OK OUTPUT).  Tests replace it.")
 
 (defconst decknix-pr-review-view-pr-fields
-  "title,author,body,state,isDraft,reviewDecision,statusCheckRollup,reviews,headRefName,baseRefName,additions,deletions,changedFiles,createdAt,updatedAt,url"
+  "title,author,body,state,isDraft,reviewDecision,statusCheckRollup,reviews,headRefName,headRefOid,baseRefName,additions,deletions,changedFiles,createdAt,updatedAt,url"
   "The `gh pr view --json' fields the view shows.")
+
+(defcustom decknix-pr-review-view-bot-ship-command "/ship"
+  "Slash command dispatched when shipping a bot-authored PR via an agent."
+  :type 'string :group 'decknix-pr-review-view)
+
+(declare-function decknix--hub-bot-author-p "decknix-hub-mention-bot" (author))
+(declare-function decknix--agent-pr-detect-workspace "decknix-agent-shell-workspace" (buf repo))
+(declare-function decknix--agent-quickaction-start "decknix-quickaction-window"
+                  (name tags cwd prompt &optional model permission-mode mode-arg background))
+(declare-function decknix--nav-hub-start-review "decknix-agent-shell-workspace" (url &optional background))
 
 (defvar-local decknix-pr-review-view--pr nil
   "(OWNER REPO NUMBER URL) of the PR in this buffer.")
@@ -389,13 +399,156 @@ with the thread plist, which RET reads."
             (cdr file) "")))
         (decknix-review-threads-group-by-file threads) "")))))
 
+(defun decknix-pr-review-view-bot-author-p (pr)
+  "Non-nil when PR's author is a known dependency/ops bot."
+  (let* ((login (or (alist-get 'login (alist-get 'author pr)) ""))
+         (low (downcase login)))
+    (and (not (string-empty-p low))
+         (or (and (fboundp 'decknix--hub-bot-author-p)
+                  (decknix--hub-bot-author-p login))
+             (string-suffix-p "[bot]" low)
+             (string-prefix-p "app/" low)
+             (member low '("dependabot" "renovate" "github-actions" "kargo" "snyk-bot"))))))
+
+(defun decknix-pr-review-view-ops-pr-p (pr)
+  "Non-nil when PR looks like a dependency bump or ops/GitOps change."
+  (or (decknix-pr-review-view-bot-author-p pr)
+      (let ((title (downcase (or (alist-get 'title pr) "")))
+            (branch (downcase (or (alist-get 'headRefName pr) ""))))
+        (or (string-prefix-p "dependabot/" branch)
+            (string-prefix-p "renovate/" branch)
+            (string-prefix-p "kargo/" branch)
+            (string-match-p "\\`\\(chore(deps[^)]*)\\|build(deps[^)]*)\\|bump \\)" title)))))
+
+(defun decknix-pr-review-view--ci-summary (pr)
+  "Return `(STATUS . DETAIL)' for PR's `statusCheckRollup'.  Pure.
+STATUS is one of `green', `failing', `pending', or `none'."
+  (let ((checks (alist-get 'statusCheckRollup pr))
+        (total 0) (fail 0) (pend 0))
+    (dolist (c (if (vectorp checks) (append checks nil) checks))
+      (setq total (1+ total))
+      (let ((res (decknix-pr-review-view--check-result c)))
+        (cond
+         ((member res '("FAILURE" "ERROR" "TIMED_OUT" "CANCELLED" "ACTION_REQUIRED"))
+          (setq fail (1+ fail)))
+         ((member res '("PENDING" "IN_PROGRESS" "QUEUED" "EXPECTED" ""))
+          (setq pend (1+ pend))))))
+    (cond
+     ((= total 0) (cons 'none "no checks"))
+     ((> fail 0) (cons 'failing (format "%d/%d failing" fail total)))
+     ((> pend 0) (cons 'pending (format "%d/%d pending" pend total)))
+     (t (cons 'green (format "%d/%d passing" total total))))))
+
+(defun decknix-pr-review-view-default-plan-for-pr (pr)
+  "Synthesise an editable auto-draft plan for a bot/ops PR when no plan.json exists.
+Returns nil for non-bot, non-ops PRs."
+  (when (and pr (decknix-pr-review-view-ops-pr-p pr))
+    (let* ((state (or (alist-get 'state pr) "OPEN"))
+           (draft (eq (alist-get 'isDraft pr) t))
+           (author (or (alist-get 'login (alist-get 'author pr)) "bot"))
+           (ci (decknix-pr-review-view--ci-summary pr))
+           (ci-st (car ci))
+           (ci-det (cdr ci))
+           (can-approve (and (equal state "OPEN")
+                             (not draft)
+                             (memq ci-st '(green none))))
+           (verdict (if can-approve "APPROVE" "COMMENT"))
+           (body (cond
+                  (can-approve "LGTM.")
+                  ((eq ci-st 'failing) (format "Holding approval: CI %s." ci-det))
+                  ((eq ci-st 'pending) (format "Holding approval while CI is %s." ci-det))
+                  (draft "PR is still a draft.")
+                  (t (format "PR state is %s." state))))
+           (summary (format "%s PR by %s: +%s/-%s across %s file(s); CI %s."
+                            (if (decknix-pr-review-view-bot-author-p pr) "Bot" "Ops")
+                            author
+                            (or (alist-get 'additions pr) 0)
+                            (or (alist-get 'deletions pr) 0)
+                            (or (alist-get 'changedFiles pr) 0)
+                            ci-det)))
+      (list (cons 'verdict verdict)
+            (cons 'body body)
+            (cons 'inline_comments nil)
+            (cons 'bot_reactions nil)
+            (cons 'auto_draft t)
+            (cons 'walkthrough (list (cons 'summary summary)))))))
+
+(defun decknix-pr-review-view--hub-item-for (owner repo number &optional hub-reviews)
+  "Find the hub review item for OWNER/REPO#NUMBER in HUB-REVIEWS (or `decknix--hub-reviews')."
+  (let* ((feed (or hub-reviews (and (boundp 'decknix--hub-reviews) decknix--hub-reviews)))
+         (items (and (listp feed) (alist-get 'items feed)))
+         (full (format "%s/%s" owner repo))
+         (num (if (numberp number) number (string-to-number (format "%s" number)))))
+    (seq-find (lambda (it)
+                (and (eql (alist-get 'number it) num)
+                     (let ((r (or (alist-get 'repo it) "")))
+                       (or (string-equal-ignore-case r full)
+                           (string-equal-ignore-case r repo)))))
+              (if (vectorp items) (append items nil) items))))
+
+(defun decknix-pr-review-view--sha-prefix-equal-p (a b)
+  "Non-nil when SHAs A and B share a prefix of at least 7 hex chars."
+  (and (stringp a) (stringp b)
+       (>= (length a) 7) (>= (length b) 7)
+       (let ((n (min (length a) (length b))))
+         (string-equal-ignore-case (substring a 0 n) (substring b 0 n)))))
+
+(defun decknix-pr-review-view-stale-info (owner repo number pr &optional hub-reviews)
+  "Return a plist describing whether the viewer's prior review on OWNER/REPO#NUMBER is stale.
+Returns nil when there is no prior review or the prior review covers HEAD."
+  (let* ((item (decknix-pr-review-view--hub-item-for owner repo number hub-reviews))
+         (my-state (and item (alist-get 'my_review item)))
+         (my-sha (and item (alist-get 'my_review_sha item)))
+         (since (and item (alist-get 'changes_since_review item)))
+         (commits-raw (and since (alist-get 'commits since)))
+         (commits (if (vectorp commits-raw) (append commits-raw nil) commits-raw))
+         (head-sha (or (and pr (alist-get 'headRefOid pr))
+                       (and item (alist-get 'head_sha item))))
+         (sha-moved (and (stringp my-sha) (not (string-empty-p my-sha))
+                         (stringp head-sha) (not (string-empty-p head-sha))
+                         (not (decknix-pr-review-view--sha-prefix-equal-p my-sha head-sha))))
+         (dismissed (equal my-state "DISMISSED"))
+         (has-commits (and (listp commits) (> (length commits) 0))))
+    (when (and my-state (not (equal my-state "PENDING"))
+               (or sha-moved dismissed has-commits))
+      (list :stale t
+            :my-state my-state
+            :my-sha my-sha
+            :head-sha head-sha
+            :commits (length commits)
+            :reason (cond
+                     (dismissed "review dismissed after push")
+                     (has-commits (format "+%d commit%s since review"
+                                          (length commits)
+                                          (if (= (length commits) 1) "" "s")))
+                     (t "head moved since review"))))))
+
+(defun decknix-pr-review-view-render-stale-banner (stale)
+  "Render the amber stale-review banner for STALE plist, or empty string."
+  (if (null stale)
+      ""
+    (let* ((state (or (plist-get stale :my-state) "REVIEWED"))
+           (old (plist-get stale :my-sha))
+           (new (plist-get stale :head-sha))
+           (range (if (and (stringp old) (>= (length old) 7)
+                           (stringp new) (>= (length new) 7))
+                      (format "  %s -> %s" (substring old 0 7) (substring new 0 7))
+                    ""))
+           (reason (or (plist-get stale :reason) "updated since review")))
+      (concat
+       "  "
+       (propertize (format "⚑ STALE REVIEW (%s%s · %s)" state range reason)
+                   'face '(:inherit warning :weight bold))
+       (propertize "   [R] incremental diff   [C-u R] agent re-review\n"
+                   'face 'font-lock-comment-face)))))
+
 (defun decknix-pr-review-view--plan-for-json (plan)
   "Return a copy of PLAN with array fields coerced to vectors for `json-serialize'."
   (mapcar (lambda (cell)
             (if (memq (car cell) '(inline_comments bot_reactions))
                 (cons (car cell) (vconcat (cdr cell)))
               cell))
-          plan))
+          (cl-remove-if (lambda (cell) (eq (car cell) 'auto_draft)) plan)))
 
 (defun decknix-pr-review-view-write-plan (path plan)
   "Write PLAN alist as JSON to PATH."
@@ -486,16 +639,27 @@ with the thread plist, which RET reads."
 Tags verdict, body, and each inline comment with text properties so `v', `e',
 `a', `k' and `C-c C-c' can edit and submit the review directly from Emacs."
   (concat
-   (decknix-pr-review-view--heading "Agent's plan")
+   (decknix-pr-review-view--heading
+    (if (alist-get 'auto_draft plan)
+        "Review plan (auto-draft for bot/ops PR)"
+      "Agent's plan"))
    (if (null plan)
-       (format "  (none saved%s)\n" (if path (format " at %s" path) ""))
+       (concat
+        (format "  (none saved%s)\n" (if path (format " at %s" path) ""))
+        (propertize "  Press v (verdict), e (edit body), a (inline comment), or C-c C-c (submit).\n"
+                    'face 'font-lock-comment-face))
      (let* ((verdict (or (alist-get 'verdict plan) "APPROVE"))
             (inline (alist-get 'inline_comments plan))
             (reactions (alist-get 'bot_reactions plan))
+            (auto-draft (alist-get 'auto_draft plan))
             (idx 0))
        (concat
-        (propertize (format "  verdict  %s\n\n"
-                            (propertize verdict 'face (decknix-pr-review-view--verdict-face verdict)))
+        (propertize (format "  verdict  %s%s\n\n"
+                            (propertize verdict 'face (decknix-pr-review-view--verdict-face verdict))
+                            (if auto-draft
+                                (propertize "   (auto-draft · v verdict · e edit · C-c C-c submit · S ship)"
+                                            'face 'font-lock-comment-face)
+                              ""))
                     'decknix-pr-review-plan-field 'verdict)
         (propertize (concat (decknix-pr-review-view--indent
                              (string-trim (or (alist-get 'body plan) "")) "  ")
@@ -528,15 +692,19 @@ Tags verdict, body, and each inline comment with text properties so `v', `e',
 
 (defun decknix-pr-review-view-render (data)
   "Return the whole buffer text for DATA (see `decknix-pr-review-view--data')."
-  (let ((pr (plist-get data :pr)))
+  (let* ((pr (plist-get data :pr))
+         (stale (plist-get data :stale))
+         (plan (or (plist-get data :plan)
+                   (decknix-pr-review-view-default-plan-for-pr pr))))
     (concat
      (cond (pr (decknix-pr-review-view-render-summary pr))
            ((plist-get data :pr-error)
             (propertize (format "Could not read the PR: %s\n" (plist-get data :pr-error))
                         'face 'error))
            (t "Loading the PR...\n"))
+     (decknix-pr-review-view-render-stale-banner stale)
      "\n"
-     (decknix-pr-review-view-render-plan (plist-get data :plan) (plist-get data :plan-path))
+     (decknix-pr-review-view-render-plan plan (plist-get data :plan-path))
      "\n"
      (if pr
          (concat (decknix-pr-review-view-render-description pr) "\n"
@@ -644,7 +812,15 @@ truncated."
              (lambda (ok text)
                (let ((pr (and ok (decknix-pr-review-view--parse text))))
                  (if pr
-                     (decknix-pr-review-view--update buf generation :pr pr)
+                     (let ((stale (decknix-pr-review-view-stale-info owner repo number pr)))
+                       (decknix-pr-review-view--update
+                        buf generation
+                        :pr pr
+                        :stale stale
+                        :plan (or (when (buffer-live-p buf)
+                                    (with-current-buffer buf
+                                      (plist-get decknix-pr-review-view--data :plan)))
+                                  (decknix-pr-review-view-default-plan-for-pr pr))))
                    (decknix-pr-review-view--update
                     buf generation :pr-error (decknix-pr-review-view--first-line text))))))
     (decknix-pr-review-view-fetch-threads
@@ -1295,11 +1471,149 @@ stay open until replies arrive)."
                      (insert (if ok text (format "Failed to fetch diff:\n%s" text)))
                      (goto-char (point-min)))))))))
 
+(defun decknix-pr-review-view-rereview (&optional dispatch-agent)
+  "Inspect the incremental diff since your last review (for stale reviews).
+With prefix argument DISPATCH-AGENT (`C-u R'), dispatch an agent re-review
+session on this PR behind the normal confirmation gate."
+  (interactive "P")
+  (pcase-let* ((`(,owner ,repo ,number ,url) decknix-pr-review-view--pr)
+               (pr (plist-get decknix-pr-review-view--data :pr))
+               (stale (or (plist-get decknix-pr-review-view--data :stale)
+                          (decknix-pr-review-view-stale-info owner repo number pr)))
+               (old-sha (plist-get stale :my-sha))
+               (new-sha (or (plist-get stale :head-sha)
+                            (and pr (alist-get 'headRefOid pr))))
+               (pr-url (or url (format "https://github.com/%s/%s/pull/%s" owner repo number))))
+    (cond
+     (dispatch-agent
+      (if (fboundp 'decknix--nav-hub-start-review)
+          (progn
+            (decknix--nav-hub-start-review pr-url)
+            (message "Dispatched agent re-review for %s/%s#%s" owner repo number))
+        (user-error "Agent review launcher is not loaded")))
+     ((and (stringp old-sha) (>= (length old-sha) 7)
+           (stringp new-sha) (>= (length new-sha) 7)
+           (not (decknix-pr-review-view--sha-prefix-equal-p old-sha new-sha)))
+      (let* ((short-old (substring old-sha 0 7))
+             (vbuf (current-buffer))
+             (dbuf (get-buffer-create (format "*PR Diff (since %s): %s#%s*" short-old repo number))))
+        (with-current-buffer dbuf
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert (format "Loading incremental diff %s...%s for %s/%s#%s...\n"
+                            short-old (substring new-sha 0 7) owner repo number)))
+          (diff-mode)
+          (setq buffer-read-only t
+                decknix-pr-review-diff--view-buffer vbuf
+                header-line-format
+                (format " PR Re-review Diff (since %s)   n/p hunk · c/a comment · v verdict · C-c C-c submit · q quit"
+                        short-old))
+          (decknix-pr-review-diff-minor-mode 1))
+        (pop-to-buffer dbuf)
+        (funcall decknix-pr-review-view-gh-function
+                 (list "api"
+                       "-H" "Accept: application/vnd.github.v3.diff"
+                       (format "repos/%s/%s/compare/%s...%s" owner repo old-sha new-sha))
+                 (lambda (ok text)
+                   (when (buffer-live-p dbuf)
+                     (with-current-buffer dbuf
+                       (let ((inhibit-read-only t))
+                         (erase-buffer)
+                         (insert (if (and ok (not (string-empty-p (string-trim text))))
+                                     text
+                                   (format "No incremental diff returned (%s).\nPress `D' in *PR Review* for the full PR diff.\n%s"
+                                           (if ok "empty compare" "gh api error") text)))
+                         (goto-char (point-min)))))))))
+     (t
+      (message "No prior reviewed commit SHA found; opening full PR diff (use C-u R for agent re-review).")
+      (decknix-pr-review-view-open-diff)))))
+
+(defun decknix-pr-review-view--merge-bot-pr (owner repo number strategy pr buf)
+  "Approve (if needed) and merge OWNER/REPO#NUMBER using STRATEGY (`--squash' or `--rebase')."
+  (let* ((decision (or (and pr (alist-get 'reviewDecision pr)) ""))
+         (merge-fn
+          (lambda ()
+            (message "Merging %s/%s#%s (%s --auto)..." owner repo number strategy)
+            (funcall decknix-pr-review-view-gh-function
+                     (list "pr" "merge" (format "%s" number)
+                           "-R" (format "%s/%s" owner repo)
+                           strategy "--auto")
+                     (lambda (ok text)
+                       (if ok
+                           (progn
+                             (message "Merged/queued auto-merge for %s/%s#%s" owner repo number)
+                             (when (buffer-live-p buf)
+                               (with-current-buffer buf (decknix-pr-review-view-refresh))))
+                         (message "gh pr merge failed: %s" (string-trim text))))))))
+    (if (equal decision "APPROVED")
+        (funcall merge-fn)
+      (message "Approving %s/%s#%s before merge..." owner repo number)
+      (funcall decknix-pr-review-view-gh-function
+               (list "pr" "review" (format "%s" number)
+                     "-R" (format "%s/%s" owner repo)
+                     "--approve" "-b" "LGTM.")
+               (lambda (ok text)
+                 (if ok
+                     (progn
+                       (decknix-pr-review-view--mark-submitted owner repo number "APPROVE" 0)
+                       (funcall merge-fn))
+                   (message "gh pr review failed: %s" (string-trim text))))))))
+
+(defun decknix-pr-review-view-ship-bot-pr ()
+  "Ship a bot-authored PR from `*PR Review*' (dispatch `/ship' or approve + merge)."
+  (interactive)
+  (pcase-let* ((`(,owner ,repo ,number ,url) decknix-pr-review-view--pr)
+               (pr (plist-get decknix-pr-review-view--data :pr))
+               (state (or (and pr (alist-get 'state pr)) "OPEN"))
+               (draft (and pr (eq (alist-get 'isDraft pr) t)))
+               (author (or (and pr (alist-get 'login (alist-get 'author pr))) "?"))
+               (is-bot (and pr (decknix-pr-review-view-bot-author-p pr)))
+               (ci (and pr (decknix-pr-review-view--ci-summary pr)))
+               (pr-url (or url (format "https://github.com/%s/%s/pull/%s" owner repo number)))
+               (buf (current-buffer)))
+    (unless (equal state "OPEN")
+      (user-error "PR %s/%s#%s is %s (cannot ship)" owner repo number state))
+    (when draft
+      (user-error "PR %s/%s#%s is still a draft" owner repo number))
+    (when (and (not is-bot)
+               (not (yes-or-no-p
+                     (format "Author `%s' is not a detected bot. Proceed with bot-PR ship menu for %s/%s#%s? "
+                             author owner repo number))))
+      (user-error "Cancelled"))
+    (when (and ci (memq (car ci) '(failing pending))
+               (not (yes-or-no-p
+                     (format "CI is %s (%s). Continue shipping %s/%s#%s? "
+                             (car ci) (cdr ci) owner repo number))))
+      (user-error "Cancelled"))
+    (let ((choice (read-char-choice
+                   (format "Ship %s/%s#%s: [s] dispatch %s agent, [a] approve+squash, [r] approve+rebase, [q] cancel? "
+                           owner repo number decknix-pr-review-view-bot-ship-command)
+                   '(?s ?a ?r ?q))))
+      (pcase choice
+        (?q (message "Ship cancelled."))
+        (?s
+         (let ((cwd (or (and (fboundp 'decknix--agent-pr-detect-workspace)
+                             (decknix--agent-pr-detect-workspace nil repo))
+                        (decknix-pr-review-view-worktree-dir owner repo number))))
+           (unless (and cwd (fboundp 'decknix--agent-quickaction-start))
+             (user-error "No local workspace/quickaction runner found for %s (use [a] or [r] for gh pr merge)" repo))
+           (decknix--agent-quickaction-start
+            (format "ship-%s-%s" repo number)
+            (list "ship" repo (format "#%s" number))
+            cwd
+            (format "%s %s" decknix-pr-review-view-bot-ship-command pr-url)
+            nil nil nil t)
+           (message "Dispatched %s %s in %s" decknix-pr-review-view-bot-ship-command pr-url cwd)))
+        (?a (decknix-pr-review-view--merge-bot-pr owner repo number "--squash" pr buf))
+        (?r (decknix-pr-review-view--merge-bot-pr owner repo number "--rebase" pr buf))))))
+
 (defvar decknix-pr-review-view-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "RET") #'decknix-pr-review-view-open-thread)
     (define-key map (kbd "f") #'decknix-pr-review-view-visit-file-at-point)
     (define-key map (kbd "D") #'decknix-pr-review-view-open-diff)
+    (define-key map (kbd "R") #'decknix-pr-review-view-rereview)
+    (define-key map (kbd "S") #'decknix-pr-review-view-ship-bot-pr)
     (define-key map (kbd "o") #'decknix-pr-review-view-browse)
     (define-key map (kbd "n") #'decknix-pr-review-view-next-thread)
     (define-key map (kbd "p") #'decknix-pr-review-view-prev-thread)
@@ -1321,7 +1635,7 @@ stay open until replies arrive)."
 \\{decknix-pr-review-view-mode-map}"
   (setq truncate-lines nil
         header-line-format
-        " PR Review   v verdict · e edit · a add · k drop · D diff · f file · V canvas · C-c C-c submit · q quit")
+        " PR Review   v verdict · e edit · a add · k drop · D diff · R re-review · S ship · C-c C-c submit · q quit")
   (buffer-disable-undo))
 
 ;;;###autoload

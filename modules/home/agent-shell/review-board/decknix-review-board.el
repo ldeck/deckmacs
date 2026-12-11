@@ -1637,8 +1637,7 @@ session and what is sent, and refuses a key the question did not offer
 
 (defun decknix-review-board-view ()
   "Open the PR at point in a review buffer: description, CI, threads, plan.
-Read-only for now.  Everything it shows is fetched in the background, so
-it opens at once and fills in."
+Everything it shows is fetched in the background, so it opens at once and fills in."
   (interactive)
   (let* ((row (or (decknix-review-board--row-at-point)
                   (user-error "No row here")))
@@ -1649,6 +1648,39 @@ it opens at once and fills in."
       (user-error "The PR review view is not loaded"))
     (decknix-pr-review-view-open (alist-get 'owner parsed) (alist-get 'repo parsed)
                                  (string-to-number (alist-get 'number parsed)) url)))
+
+(defun decknix-review-board-ship-bot-pr ()
+  "Ship the bot-authored PR at point via `/ship' (or `/review-and-ship-bot-pr' if unreviewed)."
+  (interactive)
+  (let* ((row (or (decknix-review-board--row-at-point)
+                  (user-error "No row here")))
+         (url (decknix-review-board-row-url row))
+         (parsed (decknix-review-board--parse-pr-url url))
+         (item (plist-get row :item))
+         (author (or (and item (map-elt item 'author)) ""))
+         (is-bot (and (fboundp 'decknix--hub-bot-author-p)
+                      (decknix--hub-bot-author-p author)))
+         (my-rev (and item (map-elt item 'my_review)))
+         (repo (and parsed (alist-get 'repo parsed)))
+         (number (and parsed (alist-get 'number parsed)))
+         (cmd (if (equal my-rev "APPROVED") "/ship" "/review-and-ship-bot-pr")))
+    (unless parsed (user-error "No PR url for this row"))
+    (when (and (not is-bot)
+               (not (yes-or-no-p
+                     (format "Author `%s' is not a bot. Dispatch %s for %s#%s anyway? "
+                             author cmd repo number))))
+      (user-error "Cancelled"))
+    (let ((cwd (decknix--agent-pr-detect-workspace nil repo)))
+      (unless cwd (user-error "No local workspace found for %s" repo))
+      (when (yes-or-no-p (format "Dispatch `%s %s' in %s? " cmd url cwd))
+        (decknix--agent-quickaction-start
+         (format "ship-%s-%s" repo number)
+         (list "ship" repo (format "#%s" number))
+         cwd
+         (format "%s %s" cmd url)
+         nil nil nil t)
+        (decknix-review-board-refresh)
+        (message "Dispatched %s %s" cmd url)))))
 
 (defun decknix-review-board-toggle-auto-dismiss ()
   "Toggle whether finished sessions drop off the board automatically.
@@ -1929,6 +1961,7 @@ the board closed."
     (define-key map (kbd "k") #'decknix-review-board-quit-sessions)
     (define-key map (kbd "D") #'decknix-review-board-detach-sessions)
     (define-key map (kbd "s") #'decknix-review-board-merge)
+    (define-key map (kbd "S") #'decknix-review-board-ship-bot-pr)
     (define-key map (kbd "c") #'decknix-review-board-copy-url)
     (define-key map (kbd "w") #'decknix-review-board-copy-url)
     (define-key map (kbd "A") #'decknix-review-board-cycle-auto-review)
