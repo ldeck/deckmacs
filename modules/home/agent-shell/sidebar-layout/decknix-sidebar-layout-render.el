@@ -2727,6 +2727,8 @@ breakdown (`deckmacs-token-usage'), so painting it costs no network."
   (setq line-num (decknix--layout-render-disk line-num width))
   (when (fboundp 'deckmacs-flake-inputs-render-footer)
     (setq line-num (deckmacs-flake-inputs-render-footer line-num width)))
+  (when (fboundp 'deckmacs-decisions-render-footer)
+    (setq line-num (deckmacs-decisions-render-footer line-num width)))
   line-num)
 
 ;; --- legend -------------------------------------------------------------

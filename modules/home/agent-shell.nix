@@ -2465,6 +2465,17 @@ let
     ];
   };
 
+  # Agent Conductor Slice 2: Sidebar `Decisions' badge + `*Decisions*'
+  # immediate-dispatch inbox over `~/.config/decknix/hub/conductor-summary.json'.
+  deckmacs-decisions-el = mkEmacsTestedPackage {
+    pname = "deckmacs-decisions";
+    src = ./agent-shell/conductor;
+    packageRequires = [ ];
+    testFiles = [
+      "deckmacs-decisions-test.el"
+    ];
+  };
+
   # Remembers which PR a branch had, so a merged worktree stops rendering
   # as `wip' with its number thrown away.  `wip' is meant to mean "not yet
   # promoted to a PR"; it also meant "PR merged", because a placeholder row
@@ -3957,6 +3968,7 @@ in
           deckmacs-token-usage-el
           deckmacs-sidebar-pipeline-el
           deckmacs-flake-inputs-el
+          deckmacs-decisions-el
           decknix-hub-wt-stale-el
           decknix-agent-welcome-el
           decknix-agent-turn-signals-el
@@ -4679,6 +4691,7 @@ in
         (require 'deckmacs-token-usage nil t)
         (require 'deckmacs-sidebar-pipeline nil t)
         (require 'deckmacs-flake-inputs nil t)
+        (require 'deckmacs-decisions nil t)
         ;; The URLs a session is handling: `C-c s O' / `U' / `<' / `>' in
         ;; every agent-shell buffer (bound with the rest of the local
         ;; `C-c s' map below), and `decknix-review-session-mode' switched on
