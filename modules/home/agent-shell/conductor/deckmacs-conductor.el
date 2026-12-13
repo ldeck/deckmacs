@@ -41,6 +41,7 @@
 (declare-function decknix-pr-review-view-open "decknix-pr-review-view"
                   (owner repo number &optional url))
 (declare-function decknix-sidebar-goto-buffer "decknix-agent-shell-workspace" (buf))
+(declare-function deckmacs-conductor-overview "deckmacs-conductor-overview" (&optional mission-id))
 
 (defun deckmacs-conductor--all-decisions (data)
   "Return list of open DecisionCard alists from summary DATA."
@@ -227,6 +228,12 @@
             (insert (propertize (format "Channel: #%s   Mission: %s   Card: %s   Score: %d\n"
                                         ch mission cid score)
                                 'face 'font-lock-comment-face))
+            (when-let* ((dags (and (listp data) (alist-get 'pipelines data)))
+                        (dag (seq-find (lambda (p) (equal (alist-get 'mission_id p) mission)) dags))
+                        (bar (alist-get 'phase_bar dag)))
+              (insert (propertize "Pipeline: " 'face 'bold)
+                      (propertize bar 'face 'font-lock-keyword-face)
+                      "\n"))
             (insert (propertize "────────────────────────────────────────────────────────\n\n"
                                 'face 'font-lock-comment-face))
             (insert (propertize "Context\n" 'face 'bold))
@@ -247,7 +254,7 @@
                                 (if rec (propertize "  [recommended]" 'face 'success) "")
                                 (if destr (propertize "  [confirm]" 'face 'error) "")))))
             (insert "\n"
-                    (propertize "Keys: 1-9 decide · a reply · e edit · d/z defer · ! pin · v PR · J session · TAB pane · q quit\n"
+                    (propertize "Keys: 1-9 decide · a reply · e edit · d/z defer · ! pin · M map · m DAG · v PR · J session · q quit\n"
                                 'face 'font-lock-comment-face))
             (add-text-properties beg (point) (list 'deckmacs-decision-card card))))
         (goto-char (point-min))))
@@ -449,6 +456,15 @@
         (decknix-sidebar-goto-buffer target)
       (pop-to-buffer target))))
 
+(defun deckmacs-conductor-mission-dag ()
+  "Open `*Conductor: Overview*' showing the active card's single-mission Phase DAG."
+  (interactive)
+  (let* ((card (deckmacs-conductor--active-card))
+         (mission (or (alist-get 'mission_id card) "")))
+    (unless (fboundp 'deckmacs-conductor-overview)
+      (user-error "Conductor overview module is not loaded"))
+    (deckmacs-conductor-overview (if (string-empty-p mission) nil mission))))
+
 (defun deckmacs-conductor-refresh ()
   "Refresh summary from `decknix bus export-summary' and re-render all 3 panes."
   (interactive)
@@ -478,6 +494,8 @@
   (define-key map (kbd "d") #'deckmacs-conductor-defer)
   (define-key map (kbd "z") #'deckmacs-conductor-defer)
   (define-key map (kbd "!") #'deckmacs-conductor-toggle-pin)
+  (define-key map (kbd "M") #'deckmacs-conductor-overview)
+  (define-key map (kbd "m") #'deckmacs-conductor-mission-dag)
   (define-key map (kbd "v") #'deckmacs-conductor-open-pr-review)
   (define-key map (kbd "J") #'deckmacs-conductor-jump-session)
   (define-key map (kbd "g") #'deckmacs-conductor-refresh)

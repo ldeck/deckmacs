@@ -3,6 +3,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'deckmacs-conductor)
+(require 'deckmacs-conductor-overview)
 
 (defun deckmacs-conductor-test--fixture (n)
   "Build a synthetic conductor-summary alist with N open decisions."
@@ -101,6 +102,36 @@
                        deckmacs-conductor-queue-buffer
                        deckmacs-conductor-detail-buffer))
         (when (get-buffer b) (kill-buffer b))))))
+
+(ert-deftest deckmacs-conductor-overview-renders-summary-strip-phase-bars-and-canvas ()
+  (let* ((data `((open_decisions . 2)
+                 (p0_count . 1)
+                 (p1_count . 1)
+                 (portfolio_mermaid . "flowchart LR\n  A[ORG-1] --> B[Done]\n")
+                 (pipelines . (((mission_id . "ORG-1")
+                                (template . "pr-delivery")
+                                (state . "waiting_human")
+                                (phase_bar . "✓ implement → ✓ lint → ⚑ prd-gate → ○ verify-prd")
+                                (mermaid . "flowchart LR\n  impl --> prd\n"))))))
+         (pdata '((items . (((stage . "shipping")) ((stage . "blocked")) ((stage . "done"))))))
+         (ldata '((tokens_offloaded_24h . 17785)))
+         (strip (deckmacs-conductor-overview-summary-strip data pdata ldata))
+         (html (deckmacs-conductor-overview-canvas-html "Test Map" "flowchart LR\n  A --> B")))
+    (should (string-match-p "DAGs: 1 active" strip))
+    (should (string-match-p "1 shipping · 1 blocked · 1 done" strip))
+    (should (string-match-p "Local LLM 24h: 17785 tok" strip))
+    (should (string-match-p "mermaid@11" html))
+    (with-temp-buffer
+      (deckmacs-conductor-overview-mode)
+      (cl-letf (((symbol-function 'deckmacs-conductor-overview--mermaid-png) (lambda (&rest _) nil)))
+        (deckmacs-conductor-overview-repaint data))
+      (should (string-match-p "Portfolio Flow Overview" (buffer-string)))
+      (should (string-match-p "✓ implement → ✓ lint → ⚑ prd-gate" (buffer-string)))
+      ;; Single-mission Phase DAG view
+      (setq deckmacs-conductor-overview--mission-id "ORG-1")
+      (cl-letf (((symbol-function 'deckmacs-conductor-overview--mermaid-png) (lambda (&rest _) nil)))
+        (deckmacs-conductor-overview-repaint data))
+      (should (string-match-p "Mission Phase DAG: ORG-1" (buffer-string))))))
 
 (provide 'deckmacs-conductor-test)
 ;;; deckmacs-conductor-test.el ends here

@@ -4694,6 +4694,7 @@ in
         (require 'deckmacs-flake-inputs nil t)
         (require 'deckmacs-decisions nil t)
         (require 'deckmacs-conductor nil t)
+        (require 'deckmacs-conductor-overview nil t)
         ;; The URLs a session is handling: `C-c s O' / `U' / `<' / `>' in
         ;; every agent-shell buffer (bound with the rest of the local
         ;; `C-c s' map below), and `decknix-review-session-mode' switched on
