@@ -18,6 +18,9 @@
 (require 'json)
 (require 'seq)
 (require 'subr-x)
+(require 'deckmacs-guide nil t)
+(declare-function deckmacs-guide-decisions "deckmacs-guide" (card-count))
+(declare-function deckmacs-guide-toggle "deckmacs-guide" ())
 
 (defgroup deckmacs-decisions nil
   "Agent Conductor DecisionCard inbox and sidebar badge."
@@ -265,6 +268,7 @@ Returns nil when DATA is nil or has zero open decisions."
     (define-key map (kbd "d") #'deckmacs-decisions-defer)
     (define-key map (kbd "z") #'deckmacs-decisions-defer)
     (define-key map (kbd "j") #'deckmacs-decisions-jump-session)
+    (define-key map (kbd "H") #'deckmacs-guide-toggle)
     (define-key map (kbd "g") #'deckmacs-decisions-refresh)
     (define-key map (kbd "q") #'quit-window)
     (dotimes (i 9)
@@ -276,7 +280,7 @@ Returns nil when DATA is nil or has zero open decisions."
   "Major mode for the Agent Conductor unified DecisionCard inbox."
   (setq truncate-lines nil
         header-line-format
-        " Decisions   1-9 decide immediately · a reply · e edit · d/z defer · j session · n/p move · g refresh · q quit"))
+        " Decisions   1-9 decide immediately · a reply · e edit · d/z defer · j session · H guide · g refresh · q quit"))
 
 (defun deckmacs-decisions--priority-face (prio)
   "Return display face for numeric priority PRIO (0..3)."
@@ -296,6 +300,8 @@ Returns nil when DATA is nil or has zero open decisions."
     (insert (propertize "Answer any card individually (`1'-`9', `a', `e') for immediate dispatch, or `d'/`z' to defer.\n\n"
                         'face 'font-lock-comment-face))
     (let ((cards (and (listp data) (alist-get 'decisions data))))
+      (when-let* ((g (deckmacs-guide-decisions (length cards))))
+        (insert g))
       (if (null cards)
           (insert (propertize "✓ No open decisions waiting on you.\n" 'face 'success))
         (insert (format "Open: %d  (P0: %d · P1: %d)  ·  updated %s\n\n"

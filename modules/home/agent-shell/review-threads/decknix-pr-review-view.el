@@ -53,6 +53,8 @@
 (declare-function decknix--agent-quickaction-start "decknix-quickaction-window"
                   (name tags cwd prompt &optional model permission-mode mode-arg background))
 (declare-function decknix--nav-hub-start-review "decknix-agent-shell-workspace" (url &optional background))
+(declare-function deckmacs-guide-pr-review "deckmacs-guide" (pr plan stale))
+(declare-function deckmacs-guide-toggle "deckmacs-guide" ())
 
 (defvar-local decknix-pr-review-view--pr nil
   "(OWNER REPO NUMBER URL) of the PR in this buffer.")
@@ -704,6 +706,9 @@ Tags verdict, body, and each inline comment with text properties so `v', `e',
            (t "Loading the PR...\n"))
      (decknix-pr-review-view-render-stale-banner stale)
      "\n"
+     (or (and (fboundp 'deckmacs-guide-pr-review)
+              (deckmacs-guide-pr-review pr plan stale))
+         "")
      (decknix-pr-review-view-render-plan plan (plist-get data :plan-path))
      "\n"
      (if pr
@@ -1695,6 +1700,7 @@ session on this PR behind the normal confirmation gate."
     (define-key map (kbd "V") #'decknix-pr-review-view-open-canvas)
     (define-key map (kbd "C-c C-c") #'decknix-pr-review-view-submit)
     (define-key map (kbd "C-c C-k") #'decknix-pr-review-view-cancel)
+    (define-key map (kbd "H") #'deckmacs-guide-toggle)
     (define-key map (kbd "g") #'decknix-pr-review-view-refresh)
     (define-key map (kbd "q") #'quit-window)
     map)
@@ -1705,7 +1711,7 @@ session on this PR behind the normal confirmation gate."
 \\{decknix-pr-review-view-mode-map}"
   (setq truncate-lines nil
         header-line-format
-        " PR Review   v verdict · e edit · a add · k drop · D diff · R re-review · S ship · C-c C-c submit · q quit")
+        " PR Review   v verdict · e edit · a add · k drop · D diff · R re-review · S ship · H guide · C-c C-c submit · q quit")
   (buffer-disable-undo))
 
 ;;;###autoload

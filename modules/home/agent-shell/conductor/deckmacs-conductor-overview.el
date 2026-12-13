@@ -21,7 +21,10 @@
 (require 'json)
 (require 'seq)
 (require 'subr-x)
-(require 'deckmacs-decisions)
+(require 'deckmacs-decisions nil t)
+(require 'deckmacs-guide nil t)
+(declare-function deckmacs-guide-conductor-overview "deckmacs-guide" (is-single-mission has-dags))
+(declare-function deckmacs-guide-toggle "deckmacs-guide" ())
 
 (defgroup deckmacs-conductor-overview nil
   "Visual Mermaid overview for the Agent Conductor."
@@ -184,8 +187,10 @@
     (insert (propertize (deckmacs-conductor-overview-summary-strip d pdata ldata)
                         'face 'font-lock-keyword-face)
             "\n")
-    (insert (propertize "Keys: [V] open HTML canvas   [p] portfolio view   [g] refresh   [q] close\n\n"
+    (insert (propertize "Keys: [V] open HTML canvas   [p] portfolio view   [H] guide on/off   [g] refresh   [q] close\n\n"
                         'face 'font-lock-comment-face))
+    (when-let* ((g (deckmacs-guide-conductor-overview (not (null single)) (not (null dags)))))
+      (insert g))
     ;; Visual 2x PNG Mermaid flowchart (non-blocking async render on cache miss)
     (let ((png (deckmacs-conductor-overview--mermaid-png mmd (current-buffer))))
       (cond
@@ -234,6 +239,7 @@
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "V") #'deckmacs-conductor-overview-open-canvas)
     (define-key map (kbd "p") #'deckmacs-conductor-overview-show-portfolio)
+    (define-key map (kbd "H") #'deckmacs-guide-toggle)
     (define-key map (kbd "g") #'deckmacs-conductor-overview-refresh)
     (define-key map (kbd "q") #'quit-window)
     map)

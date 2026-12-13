@@ -16,7 +16,12 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
-(require 'deckmacs-decisions)
+(require 'deckmacs-decisions nil t)
+(require 'deckmacs-guide nil t)
+(declare-function deckmacs-guide-conductor-channels "deckmacs-guide" ())
+(declare-function deckmacs-guide-conductor-queue "deckmacs-guide" ())
+(declare-function deckmacs-guide-conductor-detail "deckmacs-guide" (card))
+(declare-function deckmacs-guide-toggle "deckmacs-guide" ())
 
 (defgroup deckmacs-conductor nil
   "3-pane Agent Conductor workbench."
@@ -136,8 +141,10 @@
                     cnt-str "\n")
             (add-text-properties beg (point) (list 'deckmacs-conductor-channel name))))
         (insert "\n"
-                (propertize "  [+] new channel\n  [TAB] next pane\n  [q] close"
+                (propertize "  [+] new channel\n  [TAB] next pane\n  [H] guide on/off\n  [q] close"
                             'face 'font-lock-comment-face))
+        (when-let* ((g (deckmacs-guide-conductor-channels)))
+          (insert g))
         (goto-char (or target-pos (point-min)))))
     buf))
 
@@ -165,6 +172,8 @@
         (erase-buffer)
         (insert (propertize heading 'face 'bold) "\n")
         (insert (propertize "────────────────────────────────────────" 'face 'font-lock-comment-face) "\n")
+        (when-let* ((g (deckmacs-guide-conductor-queue)))
+          (insert g))
         (if (null cards)
             (insert (propertize "  ✓ No open cards in this view.\n" 'face 'success))
           (dolist (c cards)
@@ -204,9 +213,12 @@
              (card (deckmacs-conductor--selected-card data)))
         (erase-buffer)
         (if (null card)
-            (insert (propertize "Agent Conductor\n\n" 'face 'bold)
-                    (propertize "No open DecisionCard selected.\nPress `g' to refresh or `q' to return to your workspace.\n"
-                                'face 'font-lock-comment-face))
+            (progn
+              (insert (propertize "Agent Conductor\n\n" 'face 'bold)
+                      (propertize "No open DecisionCard selected.\nPress `g' to refresh or `q' to return to your workspace.\n\n"
+                                  'face 'font-lock-comment-face))
+              (when-let* ((g (deckmacs-guide-conductor-detail nil)))
+                (insert g)))
           (let* ((prio (or (alist-get 'priority card) 2))
                  (pinned (eq (alist-get 'pinned card) t))
                  (score (or (alist-get 'priority_score card) 0))
@@ -254,8 +266,10 @@
                                 (if rec (propertize "  [recommended]" 'face 'success) "")
                                 (if destr (propertize "  [confirm]" 'face 'error) "")))))
             (insert "\n"
-                    (propertize "Keys: 1-9 decide · a reply · e edit · c compose · d/z defer · ! pin · M map · m DAG · l log · A attach · q quit\n"
+                    (propertize "Keys: 1-9 decide · a reply · e edit · c compose · d/z defer · ! pin · M map · m DAG · l log · A attach · H guide · q quit\n\n"
                                 'face 'font-lock-comment-face))
+            (when-let* ((g (deckmacs-guide-conductor-detail card)))
+              (insert g))
             (add-text-properties beg (point) (list 'deckmacs-decision-card card))))
         (goto-char (point-min))))
     buf))
@@ -613,6 +627,7 @@
   (define-key map (kbd "m") #'deckmacs-conductor-mission-dag)
   (define-key map (kbd "v") #'deckmacs-conductor-open-pr-review)
   (define-key map (kbd "J") #'deckmacs-conductor-jump-session)
+  (define-key map (kbd "H") #'deckmacs-guide-toggle)
   (define-key map (kbd "g") #'deckmacs-conductor-refresh)
   (define-key map (kbd "q") #'deckmacs-conductor-quit)
   (dotimes (i 9)

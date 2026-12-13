@@ -4692,6 +4692,7 @@ in
         (require 'deckmacs-token-usage nil t)
         (require 'deckmacs-sidebar-pipeline nil t)
         (require 'deckmacs-flake-inputs nil t)
+        (require 'deckmacs-guide nil t)
         (require 'deckmacs-decisions nil t)
         (require 'deckmacs-conductor nil t)
         (require 'deckmacs-conductor-overview nil t)

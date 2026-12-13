@@ -2,6 +2,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'deckmacs-guide)
 (require 'deckmacs-conductor)
 (require 'deckmacs-conductor-overview)
 
@@ -154,6 +155,34 @@
                      "--priority" "1" "--text" "Implement US phone check and ship."
                      "--template" "pr-delivery")
                    (cdar calls)))))
+
+(ert-deftest deckmacs-guide-training-wheels-context-aware-and-toggleable ()
+  "Training Wheels guidance adapts to card/PR state and hides cleanly when toggled off."
+  (let ((deckmacs-guide-mode t))
+    ;; 1. Conductor Detail recommends [1] on a recommended option
+    (let ((g1 (deckmacs-guide-conductor-detail
+               '((payload . ((options . (((key . "1") (recommended . t) (destructive . :false))))))))))
+      (should (string-match-p "Recommended option is \\[1\\]" g1)))
+    ;; 2. Conductor Detail warns on destructive gates
+    (let ((g2 (deckmacs-guide-conductor-detail
+               '((payload . ((options . (((key . "promote") (recommended . :false) (destructive . t))))))))))
+      (should (string-match-p "irreversible action" g2)))
+    ;; 3. PR Review distinguishes stale, bot/ops auto-draft, and staged plan
+    (let ((g-stale (deckmacs-guide-pr-review '((title . "T")) nil '(:stale t)))
+          (g-bot (deckmacs-guide-pr-review '((title . "Bump")) '((auto_draft . t)) nil))
+          (g-plan (deckmacs-guide-pr-review '((title . "Fix")) '((verdict . "APPROVE") (inline_comments . (1 2))) nil)))
+      (should (string-match-p "Stale Review" g-stale))
+      (should (string-match-p "Press `R'" g-stale))
+      (should (string-match-p "Bot / Ops PR" g-bot))
+      (should (string-match-p "then `S' to ship" g-bot))
+      (should (string-match-p "2 inline comments" g-plan)))
+    ;; 4. Turning Training Wheels OFF suppresses every guide block
+    (let ((deckmacs-guide-mode nil))
+      (should-not (deckmacs-guide-conductor-detail nil))
+      (should-not (deckmacs-guide-conductor-queue))
+      (should-not (deckmacs-guide-conductor-overview nil t))
+      (should-not (deckmacs-guide-decisions 2))
+      (should-not (deckmacs-guide-pr-review '((title . "T")) nil nil)))))
 
 (provide 'deckmacs-conductor-test)
 ;;; deckmacs-conductor-test.el ends here
