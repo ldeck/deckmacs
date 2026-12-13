@@ -2465,14 +2465,15 @@ let
     ];
   };
 
-  # Agent Conductor Slice 2: Sidebar `Decisions' badge + `*Decisions*'
-  # immediate-dispatch inbox over `~/.config/decknix/hub/conductor-summary.json'.
+  # Agent Conductor Slices 2-3: Sidebar `Decisions' badge, `*Decisions*'
+  # immediate-dispatch inbox, and 3-pane `*Conductor*' workbench (`C-c A d').
   deckmacs-decisions-el = mkEmacsTestedPackage {
     pname = "deckmacs-decisions";
     src = ./agent-shell/conductor;
     packageRequires = [ ];
     testFiles = [
       "deckmacs-decisions-test.el"
+      "deckmacs-conductor-test.el"
     ];
   };
 
@@ -4692,6 +4693,7 @@ in
         (require 'deckmacs-sidebar-pipeline nil t)
         (require 'deckmacs-flake-inputs nil t)
         (require 'deckmacs-decisions nil t)
+        (require 'deckmacs-conductor nil t)
         ;; The URLs a session is handling: `C-c s O' / `U' / `<' / `>' in
         ;; every agent-shell buffer (bound with the rest of the local
         ;; `C-c s' map below), and `decknix-review-session-mode' switched on
@@ -6547,6 +6549,8 @@ upstream acp.el's stale `session/set_model' builder -- see the comment above."
         (define-prefix-command 'decknix-agent-command-map)
         (define-key decknix-agent-prefix-map (kbd "c") 'decknix-agent-command-map)
         (define-key decknix-agent-prefix-map (kbd "C") 'decknix-capture)             ; Quick-capture issue/task
+        (define-key decknix-agent-prefix-map (kbd "d") #'deckmacs-conductor)         ; 3-pane *Conductor* workbench
+        (define-key decknix-agent-prefix-map (kbd "D") #'deckmacs-decisions)         ; Flat *Decisions* inbox
         (define-key decknix-agent-command-map (kbd "c") 'decknix-agent-command-run)    ; Pick & insert
         (define-key decknix-agent-command-map (kbd "n") 'decknix-agent-command-new)    ; New
         (define-key decknix-agent-command-map (kbd "e") 'decknix-agent-command-edit)   ; Edit

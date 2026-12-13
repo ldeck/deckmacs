@@ -1,0 +1,106 @@
+;;; deckmacs-conductor-test.el --- Tests for 3-pane *Conductor* workbench -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 'cl-lib)
+(require 'deckmacs-conductor)
+
+(defun deckmacs-conductor-test--fixture (n)
+  "Build a synthetic conductor-summary alist with N open decisions."
+  (let ((cards
+         (cl-loop for i below n
+                  collect `((card_id . ,(format "pkt_%03d" i))
+                            (packet_offset . ,(1+ i))
+                            (mission_id . ,(format "ORG-%d" (1+ i)))
+                            (channel . ,(if (= (mod i 3) 0) "incidents"
+                                          (if (= (mod i 3) 1) "ships" "pr-reviews")))
+                            (priority . ,(mod i 4))
+                            (pinned . ,(if (= i 0) t :false))
+                            (priority_score . ,(- 2000 (* i 10)))
+                            (status . "open")
+                            (created_at . ,(- 100000 (* i 60)))
+                            (title . ,(format "Decision #%d" (1+ i)))
+                            (payload . ((context . "Context line 1\nContext line 2")
+                                        (options . (((key . "1") (label . "Proceed") (recommended . t) (destructive . :false))
+                                                    ((key . "2") (label . "Hold") (recommended . :false) (destructive . :false))))))))))
+    `((version . 1)
+      (updated . "2026-12-12T08:00:00Z")
+      (open_decisions . ,n)
+      (p0_count . ,(cl-count-if (lambda (c) (= (alist-get 'priority c) 0)) cards))
+      (p1_count . ,(cl-count-if (lambda (c) (= (alist-get 'priority c) 1)) cards))
+      (channels . (((name . "incidents") (description . "Prod") (pinned . t) (open_decisions . 17) (p0_count . 5) (p1_count . 4))
+                   ((name . "ships") (description . "Deploys") (pinned . t) (open_decisions . 17) (p0_count . 4) (p1_count . 4))
+                   ((name . "pr-reviews") (description . "PRs") (pinned . :false) (open_decisions . 16) (p0_count . 4) (p1_count . 4))))
+      (decisions . ,cards))))
+
+(ert-deftest deckmacs-conductor-renders-three-panes-and-filters ()
+  (let* ((data (deckmacs-conductor-test--fixture 6))
+         (deckmacs-conductor--active-channel nil)
+         (deckmacs-conductor--selected-card-id nil)
+         (deckmacs-conductor--filter ""))
+    (unwind-protect
+        (progn
+          (deckmacs-conductor-render-all data 100100)
+          (with-current-buffer deckmacs-conductor-channels-buffer
+            (should (string-match-p "#incidents" (buffer-string)))
+            (should (string-match-p "#ships" (buffer-string))))
+          (with-current-buffer deckmacs-conductor-queue-buffer
+            (should (string-match-p "Decision #1" (buffer-string)))
+            (should (string-match-p "★\\[P0\\]" (buffer-string))))
+          (with-current-buffer deckmacs-conductor-detail-buffer
+            (should (string-match-p "Decision #1" (buffer-string)))
+            (should (string-match-p "\\[recommended\\]" (buffer-string))))
+          ;; Filter by channel `ships'
+          (setq deckmacs-conductor--active-channel "ships")
+          (deckmacs-conductor-render-queue data 100100)
+          (with-current-buffer deckmacs-conductor-queue-buffer
+            (should (string-match-p "#ships" (buffer-string)))
+            (should-not (string-match-p "Decision #1\n" (buffer-string)))))
+      (dolist (b (list deckmacs-conductor-channels-buffer
+                       deckmacs-conductor-queue-buffer
+                       deckmacs-conductor-detail-buffer))
+        (when (get-buffer b) (kill-buffer b))))))
+
+(ert-deftest deckmacs-conductor-actions-dispatch-pin-and-answer ()
+  (let* ((tmp (make-temp-file "cond-act-" nil ".json"))
+         (deckmacs-decisions-summary-file tmp)
+         (deckmacs-decisions--cache-mtime nil)
+         (deckmacs-decisions--cache-data nil)
+         (deckmacs-conductor--active-channel nil)
+         (deckmacs-conductor--selected-card-id "pkt_000")
+         (deckmacs-conductor--filter "")
+         (calls nil)
+         (deckmacs-decisions-command-runner
+          (lambda (label args) (push (cons label args) calls))))
+    (unwind-protect
+        (progn
+          (with-temp-file tmp
+            (insert "{\"version\":1,\"updated\":\"2026-12-12T08:00:00Z\",\"open_decisions\":2,\"p0_count\":1,\"p1_count\":1,\"channels\":[],\"decisions\":[{\"card_id\":\"pkt_000\",\"packet_offset\":1,\"mission_id\":\"ORG-1\",\"channel\":\"incidents\",\"priority\":0,\"pinned\":true,\"priority_score\":6000,\"status\":\"open\",\"created_at\":1000,\"title\":\"Decision #1\",\"payload\":{\"context\":\"ctx\",\"options\":[{\"key\":\"1\",\"label\":\"Proceed\",\"recommended\":true,\"destructive\":false},{\"key\":\"2\",\"label\":\"Hold\",\"recommended\":false,\"destructive\":false}]}}]}"))
+          ;; Pin toggle on pinned pkt_000 sends --unpin
+          (deckmacs-conductor-toggle-pin)
+          (should (equal '("bus" "pin" "pkt_000" "--unpin") (cdar calls)))
+          ;; Digit `1' answers immediately
+          (let ((last-command-event ?1))
+            (deckmacs-conductor-answer-digit))
+          (should (equal '("bus" "answer" "pkt_000" "--choice" "1") (cdar calls))))
+      (ignore-errors (delete-file tmp)))))
+
+(ert-deftest deckmacs-conductor-50-cards-render-under-budget ()
+  "Rendering all 3 panes for 50 open DecisionCards stays well under budget."
+  (let* ((data (deckmacs-conductor-test--fixture 50))
+         (deckmacs-conductor--active-channel nil)
+         (deckmacs-conductor--selected-card-id nil)
+         (deckmacs-conductor--filter "")
+         (t0 (float-time)))
+    (unwind-protect
+        (progn
+          (deckmacs-conductor-render-all data 100500)
+          (let ((elapsed-ms (* 1000.0 (- (float-time) t0))))
+            ;; Generous 250ms ceiling in CI/batch; typically <15ms on Apple Silicon
+            (should (< elapsed-ms 250.0))))
+      (dolist (b (list deckmacs-conductor-channels-buffer
+                       deckmacs-conductor-queue-buffer
+                       deckmacs-conductor-detail-buffer))
+        (when (get-buffer b) (kill-buffer b))))))
+
+(provide 'deckmacs-conductor-test)
+;;; deckmacs-conductor-test.el ends here

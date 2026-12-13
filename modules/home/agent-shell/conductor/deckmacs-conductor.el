@@ -1,0 +1,545 @@
+;;; deckmacs-conductor.el --- 3-pane *Conductor* Emacs workbench (C-c A C) -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; Agent Conductor Slice 3: Discord-style keyboard-first 3-pane Emacs
+;; workbench toggled globally with `C-c A C' (`M-x deckmacs-conductor'):
+;;
+;;   Left   (*Conductor: Channels*)  Channels/topics + unread & P0/P1 counts
+;;   Middle (*Conductor: Queue*)     Priority-ranked DecisionCards (P0..P3, pin, filter)
+;;   Right  (*Conductor: Detail*)    Selected card context, options, instant 1-9 dispatch
+;;
+;; Zero subprocesses on paint: all three panes render from the mtime-cached
+;; `~/.config/decknix/hub/conductor-summary.json' read via `deckmacs-decisions'.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 'deckmacs-decisions)
+
+(defgroup deckmacs-conductor nil
+  "3-pane Agent Conductor workbench."
+  :group 'tools)
+
+(defconst deckmacs-conductor-channels-buffer "*Conductor: Channels*")
+(defconst deckmacs-conductor-queue-buffer    "*Conductor: Queue*")
+(defconst deckmacs-conductor-detail-buffer   "*Conductor: Detail*")
+
+(defvar deckmacs-conductor--saved-wconf nil
+  "Window configuration saved before entering `*Conductor*'.")
+
+(defvar deckmacs-conductor--active-channel nil
+  "Currently selected channel name, or nil for All Decisions.")
+
+(defvar deckmacs-conductor--selected-card-id nil
+  "Currently selected DecisionCard ID in the Queue/Detail panes.")
+
+(defvar deckmacs-conductor--filter ""
+  "Active substring/priority/tag filter for the Queue pane.")
+
+(declare-function decknix-pr-review-view-open "decknix-pr-review-view"
+                  (owner repo number &optional url))
+(declare-function decknix-sidebar-goto-buffer "decknix-agent-shell-workspace" (buf))
+
+(defun deckmacs-conductor--all-decisions (data)
+  "Return list of open DecisionCard alists from summary DATA."
+  (and (listp data) (alist-get 'decisions data)))
+
+(defun deckmacs-conductor--filtered-decisions (data &optional channel filter)
+  "Return open decisions from DATA matching CHANNEL (nil = all) and FILTER."
+  (let* ((cards (deckmacs-conductor--all-decisions data))
+         (ch (if (eq channel :use-current) deckmacs-conductor--active-channel channel))
+         (flt (downcase (string-trim (or filter deckmacs-conductor--filter "")))))
+    (seq-filter
+     (lambda (c)
+       (and (or (null ch) (equal ch (alist-get 'channel c)))
+            (or (string-empty-p flt)
+                (let* ((prio (format "p%d" (or (alist-get 'priority c) 2)))
+                       (hay (downcase
+                             (format "%s %s %s %s %s"
+                                     prio
+                                     (or (alist-get 'channel c) "")
+                                     (or (alist-get 'mission_id c) "")
+                                     (or (alist-get 'title c) "")
+                                     (or (alist-get 'context (alist-get 'payload c)) "")))))
+                  (string-match-p (regexp-quote flt) hay)))))
+     cards)))
+
+(defun deckmacs-conductor--selected-card (data)
+  "Return the currently selected DecisionCard alist from DATA (falling back to first)."
+  (let ((visible (deckmacs-conductor--filtered-decisions data :use-current)))
+    (or (and deckmacs-conductor--selected-card-id
+             (seq-find (lambda (c)
+                         (equal (alist-get 'card_id c)
+                                deckmacs-conductor--selected-card-id))
+                       visible))
+        (car visible))))
+
+(defun deckmacs-conductor--format-age (epoch &optional now)
+  "Return compact relative age string for unix timestamp EPOCH."
+  (if (not (numberp epoch))
+      ""
+    (let ((secs (max 0 (- (or now (truncate (float-time))) epoch))))
+      (cond
+       ((< secs 60) (format "%ds" secs))
+       ((< secs 3600) (format "%dm" (/ secs 60)))
+       ((< secs 86400) (format "%dh" (/ secs 3600)))
+       (t (format "%dd" (/ secs 86400)))))))
+
+;; ── Pane Rendering (Pure / Zero-Subprocess) ────────────────────────────────
+
+(defun deckmacs-conductor-render-channels (data)
+  "Render the Left Channels rail buffer from DATA."
+  (let ((buf (get-buffer-create deckmacs-conductor-channels-buffer)))
+    (with-current-buffer buf
+      (unless (derived-mode-p 'deckmacs-conductor-channels-mode)
+        (deckmacs-conductor-channels-mode))
+      (let ((inhibit-read-only t)
+            (open (or (and (listp data) (alist-get 'open_decisions data)) 0))
+            (p0 (or (and (listp data) (alist-get 'p0_count data)) 0))
+            (p1 (or (and (listp data) (alist-get 'p1_count data)) 0))
+            (channels (and (listp data) (alist-get 'channels data)))
+            (target-pos nil))
+        (erase-buffer)
+        (insert (propertize "CHANNELS" 'face 'bold) "\n")
+        (insert (propertize "──────────────────────" 'face 'font-lock-comment-face) "\n")
+        (let* ((sel (null deckmacs-conductor--active-channel))
+               (beg (point))
+               (badge (cond
+                       ((> p0 0) (propertize (format " %d (P0:%d)" open p0) 'face '(:inherit error :weight bold)))
+                       ((> p1 0) (propertize (format " %d (P1:%d)" open p1) 'face '(:inherit warning :weight bold)))
+                       (t (propertize (format " %d" open) 'face 'font-lock-comment-face)))))
+          (when sel (setq target-pos beg))
+          (insert (propertize (if sel "▸ ⚑ All" "  ⚑ All")
+                              'face (if sel '(:weight bold :inherit highlight) 'bold))
+                  badge "\n")
+          (add-text-properties beg (point) (list 'deckmacs-conductor-channel :all)))
+        (dolist (ch channels)
+          (let* ((name (or (alist-get 'name ch) "?"))
+                 (cnt (or (alist-get 'open_decisions ch) 0))
+                 (cp0 (or (alist-get 'p0_count ch) 0))
+                 (cp1 (or (alist-get 'p1_count ch) 0))
+                 (pinned (eq (alist-get 'pinned ch) t))
+                 (sel (equal name deckmacs-conductor--active-channel))
+                 (beg (point))
+                 (lead (format "%s%s#%s" (if sel "▸ " "  ") (if pinned "★" "") name))
+                 (cnt-str (cond
+                           ((> cp0 0) (propertize (format " %d!" cnt) 'face '(:inherit error :weight bold)))
+                           ((> cp1 0) (propertize (format " %d" cnt) 'face '(:inherit warning :weight bold)))
+                           ((> cnt 0) (propertize (format " %d" cnt) 'face 'default))
+                           (t (propertize " 0" 'face 'font-lock-comment-face)))))
+            (when sel (setq target-pos beg))
+            (insert (propertize (truncate-string-to-width lead 17 nil ?\s "…")
+                                'face (if sel '(:weight bold :inherit highlight) 'default))
+                    cnt-str "\n")
+            (add-text-properties beg (point) (list 'deckmacs-conductor-channel name))))
+        (insert "\n"
+                (propertize "  [+] new channel\n  [TAB] next pane\n  [q] close"
+                            'face 'font-lock-comment-face))
+        (goto-char (or target-pos (point-min)))))
+    buf))
+
+(defun deckmacs-conductor-render-queue (data &optional now)
+  "Render the Middle Priority Queue buffer from DATA."
+  (let ((buf (get-buffer-create deckmacs-conductor-queue-buffer)))
+    (with-current-buffer buf
+      (unless (derived-mode-p 'deckmacs-conductor-queue-mode)
+        (deckmacs-conductor-queue-mode))
+      (let* ((inhibit-read-only t)
+             (cards (deckmacs-conductor--filtered-decisions data :use-current))
+             (selected (deckmacs-conductor--selected-card data))
+             (sel-id (and selected (alist-get 'card_id selected)))
+             (heading (format "QUEUE · %s%s (%d)"
+                              (if deckmacs-conductor--active-channel
+                                  (concat "#" deckmacs-conductor--active-channel)
+                                "All Decisions")
+                              (if (string-empty-p deckmacs-conductor--filter)
+                                  ""
+                                (format " [/%s]" deckmacs-conductor--filter))
+                              (length cards)))
+             (target-pos nil))
+        (when sel-id
+          (setq deckmacs-conductor--selected-card-id sel-id))
+        (erase-buffer)
+        (insert (propertize heading 'face 'bold) "\n")
+        (insert (propertize "────────────────────────────────────────" 'face 'font-lock-comment-face) "\n")
+        (if (null cards)
+            (insert (propertize "  ✓ No open cards in this view.\n" 'face 'success))
+          (dolist (c cards)
+            (let* ((beg (point))
+                   (cid (or (alist-get 'card_id c) "?"))
+                   (prio (or (alist-get 'priority c) 2))
+                   (pinned (eq (alist-get 'pinned c) t))
+                   (sel (equal cid sel-id))
+                   (title (or (alist-get 'title c) "(untitled)"))
+                   (ch (or (alist-get 'channel c) ""))
+                   (mission (or (alist-get 'mission_id c) ""))
+                   (age (deckmacs-conductor--format-age (alist-get 'created_at c) now)))
+              (when sel (setq target-pos beg))
+              (insert (if sel (propertize "▸ " 'face 'bold) "  ")
+                      (if pinned (propertize "★" 'face '(:inherit warning :weight bold)) "")
+                      (propertize (format "[P%d]" prio)
+                                  'face (deckmacs-decisions--priority-face prio))
+                      " "
+                      (propertize (truncate-string-to-width title 34 nil nil "…")
+                                  'face (if sel '(:weight bold :inherit highlight) 'bold))
+                      "\n")
+              (insert (propertize (format "      %s · #%s · %s\n" age ch mission)
+                                  'face 'font-lock-comment-face))
+              (add-text-properties beg (point)
+                                   (list 'deckmacs-conductor-card-id cid
+                                         'deckmacs-decision-card c)))))
+        (goto-char (or target-pos (point-min)))))
+    buf))
+
+(defun deckmacs-conductor-render-detail (data)
+  "Render the Right Detail / DecisionCard buffer from DATA."
+  (let ((buf (get-buffer-create deckmacs-conductor-detail-buffer)))
+    (with-current-buffer buf
+      (unless (derived-mode-p 'deckmacs-conductor-detail-mode)
+        (deckmacs-conductor-detail-mode))
+      (let* ((inhibit-read-only t)
+             (card (deckmacs-conductor--selected-card data)))
+        (erase-buffer)
+        (if (null card)
+            (insert (propertize "Agent Conductor\n\n" 'face 'bold)
+                    (propertize "No open DecisionCard selected.\nPress `g' to refresh or `q' to return to your workspace.\n"
+                                'face 'font-lock-comment-face))
+          (let* ((prio (or (alist-get 'priority card) 2))
+                 (pinned (eq (alist-get 'pinned card) t))
+                 (score (or (alist-get 'priority_score card) 0))
+                 (cid (or (alist-get 'card_id card) "?"))
+                 (ch (or (alist-get 'channel card) "decisions"))
+                 (mission (or (alist-get 'mission_id card) ""))
+                 (title (or (alist-get 'title card) "(untitled)"))
+                 (payload (alist-get 'payload card))
+                 (ctx (string-trim (or (alist-get 'context payload) "")))
+                 (opts (alist-get 'options payload))
+                 (idx 0)
+                 (beg (point)))
+            (insert (if pinned (propertize "★ " 'face 'warning) "")
+                    (propertize (format "[P%d]" prio)
+                                'face (deckmacs-decisions--priority-face prio))
+                    " "
+                    (propertize title 'face '(:weight bold :height 1.08))
+                    "\n")
+            (insert (propertize (format "Channel: #%s   Mission: %s   Card: %s   Score: %d\n"
+                                        ch mission cid score)
+                                'face 'font-lock-comment-face))
+            (insert (propertize "────────────────────────────────────────────────────────\n\n"
+                                'face 'font-lock-comment-face))
+            (insert (propertize "Context\n" 'face 'bold))
+            (if (string-empty-p ctx)
+                (insert (propertize "  (no additional context)\n\n" 'face 'font-lock-comment-face))
+              (dolist (ln (split-string ctx "\n"))
+                (insert "  " ln "\n"))
+              (insert "\n"))
+            (insert (propertize "Options (press 1-9 to dispatch immediately)\n" 'face 'bold))
+            (dolist (o opts)
+              (setq idx (1+ idx))
+              (let ((k (format "%s" (or (alist-get 'key o) idx)))
+                    (lbl (or (alist-get 'label o) ""))
+                    (rec (eq (alist-get 'recommended o) t))
+                    (destr (eq (alist-get 'destructive o) t)))
+                (insert (format "  [%d] %-12s %s%s%s\n"
+                                idx k lbl
+                                (if rec (propertize "  [recommended]" 'face 'success) "")
+                                (if destr (propertize "  [confirm]" 'face 'error) "")))))
+            (insert "\n"
+                    (propertize "Keys: 1-9 decide · a reply · e edit · d/z defer · ! pin · v PR · J session · TAB pane · q quit\n"
+                                'face 'font-lock-comment-face))
+            (add-text-properties beg (point) (list 'deckmacs-decision-card card))))
+        (goto-char (point-min))))
+    buf))
+
+(defun deckmacs-conductor-render-all (&optional data now)
+  "Render all three `*Conductor*' panes from DATA (or cached `conductor-summary.json')."
+  (let ((d (or data (deckmacs-decisions--read))))
+    (deckmacs-conductor-render-channels d)
+    (deckmacs-conductor-render-queue d now)
+    (deckmacs-conductor-render-detail d)
+    d))
+
+;; ── Interactive Commands ───────────────────────────────────────────────────
+
+(defun deckmacs-conductor--active-card ()
+  "Return the currently selected DecisionCard alist."
+  (or (deckmacs-conductor--selected-card (deckmacs-decisions--read))
+      (user-error "No DecisionCard selected")))
+
+(defun deckmacs-conductor-cycle-pane (&optional reverse)
+  "Cycle focus across the 3 `*Conductor*' panes (backwards when REVERSE)."
+  (interactive "P")
+  (let* ((order (list deckmacs-conductor-channels-buffer
+                      deckmacs-conductor-queue-buffer
+                      deckmacs-conductor-detail-buffer))
+         (ring (if reverse (reverse order) order))
+         (cur (buffer-name (current-buffer)))
+         (idx (or (cl-position cur ring :test #'equal) -1))
+         (next-name (nth (mod (1+ idx) (length ring)) ring))
+         (win (and next-name (get-buffer-window next-name))))
+    (when win (select-window win))))
+
+(defun deckmacs-conductor-cycle-pane-back ()
+  "Cycle focus backwards across the 3 `*Conductor*' panes."
+  (interactive)
+  (deckmacs-conductor-cycle-pane t))
+
+(defun deckmacs-conductor-channel-move (delta)
+  "Move DELTA lines in Channels rail and update Queue + Detail panes."
+  (forward-line delta)
+  (when-let* ((ch (get-text-property (line-beginning-position) 'deckmacs-conductor-channel)))
+    (setq deckmacs-conductor--active-channel (if (eq ch :all) nil ch)
+          deckmacs-conductor--selected-card-id nil)
+    (deckmacs-conductor-render-all)))
+
+(defun deckmacs-conductor-channel-next ()
+  "Select the next channel."
+  (interactive)
+  (deckmacs-conductor-channel-move 1))
+
+(defun deckmacs-conductor-channel-prev ()
+  "Select the previous channel."
+  (interactive)
+  (deckmacs-conductor-channel-move -1))
+
+(defun deckmacs-conductor-queue-move (dir)
+  "Move to next (DIR > 0) or previous (DIR < 0) card in Queue and update Detail."
+  (let* ((data (deckmacs-decisions--read))
+         (cards (deckmacs-conductor--filtered-decisions data :use-current))
+         (ids (mapcar (lambda (c) (alist-get 'card_id c)) cards))
+         (cur (or (cl-position deckmacs-conductor--selected-card-id ids :test #'equal) 0))
+         (next-idx (max 0 (min (1- (length ids)) (+ cur dir)))))
+    (when ids
+      (setq deckmacs-conductor--selected-card-id (nth next-idx ids))
+      (deckmacs-conductor-render-queue data)
+      (deckmacs-conductor-render-detail data))))
+
+(defun deckmacs-conductor-queue-next ()
+  "Select next DecisionCard in Queue."
+  (interactive)
+  (deckmacs-conductor-queue-move 1))
+
+(defun deckmacs-conductor-queue-prev ()
+  "Select previous DecisionCard in Queue."
+  (interactive)
+  (deckmacs-conductor-queue-move -1))
+
+(defun deckmacs-conductor-answer-digit ()
+  "Immediately answer the active DecisionCard using pressed digit `1'-`9'."
+  (interactive)
+  (let* ((ev last-command-event)
+         (digit (and (characterp ev) (char-to-string ev)))
+         (card (deckmacs-conductor--active-card))
+         (opts (alist-get 'options (alist-get 'payload card)))
+         (idx (and digit (1- (string-to-number digit))))
+         (by-key (and digit (deckmacs-decisions--option-for-key card digit)))
+         (by-pos (and idx (< idx (length opts)) (nth idx opts)))
+         (choice (or (and by-key (alist-get 'key by-key))
+                     (and by-pos (alist-get 'key by-pos))
+                     digit))
+         (cid (alist-get 'card_id card))
+         (destr (and (or by-key by-pos)
+                     (eq (alist-get 'destructive (or by-key by-pos)) t))))
+    (when (and destr
+               (not (yes-or-no-p
+                     (format "Destructive/irreversible choice `%s' on %s. Proceed? "
+                             choice (or (alist-get 'title card) cid)))))
+      (user-error "Cancelled"))
+    (funcall deckmacs-decisions-command-runner
+             (format "answer-%s" cid)
+             (list "bus" "answer" cid "--choice" (format "%s" choice)))))
+
+(defun deckmacs-conductor-toggle-pin ()
+  "Toggle priority pin (`!') on the active DecisionCard."
+  (interactive)
+  (let* ((card (deckmacs-conductor--active-card))
+         (cid (alist-get 'card_id card))
+         (pinned (eq (alist-get 'pinned card) t)))
+    (funcall deckmacs-decisions-command-runner
+             (format "pin-%s" cid)
+             (append (list "bus" "pin" cid) (when pinned (list "--unpin"))))))
+
+(defun deckmacs-conductor-defer ()
+  "Defer / snooze the active DecisionCard."
+  (interactive)
+  (let* ((card (deckmacs-conductor--active-card))
+         (cid (alist-get 'card_id card))
+         (dur (completing-read "Defer for: " '("30m" "2h" "4h" "1d") nil nil nil nil "2h")))
+    (funcall deckmacs-decisions-command-runner
+             (format "defer-%s" cid)
+             (list "bus" "defer" cid "--until" dur))))
+
+(defun deckmacs-conductor-answer-prompt ()
+  "Prompt for a choice/reply and answer the active DecisionCard immediately."
+  (interactive)
+  (let* ((card (deckmacs-conductor--active-card))
+         (cid (alist-get 'card_id card))
+         (opts (alist-get 'options (alist-get 'payload card)))
+         (keys (mapcar (lambda (o) (format "%s" (alist-get 'key o))) opts))
+         (choice (completing-read "Choice / reply: " keys nil nil)))
+    (when (string-empty-p (string-trim choice))
+      (user-error "Choice cannot be empty"))
+    (funcall deckmacs-decisions-command-runner
+             (format "answer-%s" cid)
+             (list "bus" "answer" cid "--choice" choice))))
+
+(defun deckmacs-conductor-edit-and-answer ()
+  "Edit text/note and answer the active DecisionCard immediately."
+  (interactive)
+  (let* ((card (deckmacs-conductor--active-card))
+         (cid (alist-get 'card_id card))
+         (text (read-string "Message / edited draft: ")))
+    (when (string-empty-p (string-trim text))
+      (user-error "Message cannot be empty"))
+    (funcall deckmacs-decisions-command-runner
+             (format "answer-%s" cid)
+             (list "bus" "answer" cid "--choice" "reply" "--edit" text))))
+
+(defun deckmacs-conductor-create-channel ()
+  "Create a new Conductor channel asynchronously."
+  (interactive)
+  (let* ((name (string-trim (read-string "New channel name (without #): ")))
+         (desc (read-string "Description: ")))
+    (when (string-empty-p name)
+      (user-error "Channel name cannot be empty"))
+    (funcall deckmacs-decisions-command-runner
+             (format "ch-%s" name)
+             (list "bus" "channels" "create" name "--description" desc))))
+
+(defun deckmacs-conductor-filter ()
+  "Filter the Queue pane by text, tag, or priority (e.g. `P0', `ships')."
+  (interactive)
+  (setq deckmacs-conductor--filter
+        (read-string "Filter queue (blank clears): " deckmacs-conductor--filter)
+        deckmacs-conductor--selected-card-id nil)
+  (deckmacs-conductor-render-all))
+
+(defun deckmacs-conductor-clear-filter ()
+  "Clear active Queue filter."
+  (interactive)
+  (setq deckmacs-conductor--filter "")
+  (deckmacs-conductor-render-all))
+
+(defun deckmacs-conductor-open-pr-review ()
+  "Open `*PR Review*' for the active card if its mission/subject is `owner/repo#N'."
+  (interactive)
+  (let* ((card (deckmacs-conductor--active-card))
+         (subj (or (alist-get 'subject (alist-get 'payload card))
+                   (alist-get 'mission_id card) "")))
+    (unless (string-match "\\`\\([^/]+\\)/\\([^#]+\\)#\\([0-9]+\\)\\'" subj)
+      (user-error "Selected card (%s) is not a GitHub PR" subj))
+    (unless (fboundp 'decknix-pr-review-view-open)
+      (user-error "PR review view is not loaded"))
+    (decknix-pr-review-view-open (match-string 1 subj)
+                                 (match-string 2 subj)
+                                 (string-to-number (match-string 3 subj)))))
+
+(defun deckmacs-conductor-jump-session ()
+  "Jump to the originating live `agent-shell' session for the active card."
+  (interactive)
+  (let* ((card (deckmacs-conductor--active-card))
+         (bname (alist-get 'buffer (alist-get 'payload card)))
+         (target (and (stringp bname) (get-buffer bname))))
+    (unless (buffer-live-p target)
+      (user-error "No live session buffer found for this card"))
+    (deckmacs-conductor-quit)
+    (if (fboundp 'decknix-sidebar-goto-buffer)
+        (decknix-sidebar-goto-buffer target)
+      (pop-to-buffer target))))
+
+(defun deckmacs-conductor-refresh ()
+  "Refresh summary from `decknix bus export-summary' and re-render all 3 panes."
+  (interactive)
+  (setq deckmacs-decisions--cache-mtime nil)
+  (deckmacs-conductor-render-all)
+  (funcall deckmacs-decisions-command-runner "refresh" '("bus" "export-summary")))
+
+(defun deckmacs-conductor-quit ()
+  "Close the 3-pane `*Conductor*' workbench and restore previous window layout."
+  (interactive)
+  (when (window-configuration-p deckmacs-conductor--saved-wconf)
+    (set-window-configuration deckmacs-conductor--saved-wconf)
+    (setq deckmacs-conductor--saved-wconf nil)))
+
+;; ── Keymaps & Major Modes ──────────────────────────────────────────────────
+
+(defun deckmacs-conductor--bind-shared-keys (map)
+  "Bind shared Conductor keys on MAP."
+  (define-key map (kbd "TAB") #'deckmacs-conductor-cycle-pane)
+  (define-key map (kbd "<backtab>") #'deckmacs-conductor-cycle-pane-back)
+  (define-key map (kbd "+") #'deckmacs-conductor-create-channel)
+  (define-key map (kbd "N") #'deckmacs-conductor-create-channel)
+  (define-key map (kbd "/") #'deckmacs-conductor-filter)
+  (define-key map (kbd "C") #'deckmacs-conductor-clear-filter)
+  (define-key map (kbd "a") #'deckmacs-conductor-answer-prompt)
+  (define-key map (kbd "e") #'deckmacs-conductor-edit-and-answer)
+  (define-key map (kbd "d") #'deckmacs-conductor-defer)
+  (define-key map (kbd "z") #'deckmacs-conductor-defer)
+  (define-key map (kbd "!") #'deckmacs-conductor-toggle-pin)
+  (define-key map (kbd "v") #'deckmacs-conductor-open-pr-review)
+  (define-key map (kbd "J") #'deckmacs-conductor-jump-session)
+  (define-key map (kbd "g") #'deckmacs-conductor-refresh)
+  (define-key map (kbd "q") #'deckmacs-conductor-quit)
+  (dotimes (i 9)
+    (define-key map (kbd (number-to-string (1+ i))) #'deckmacs-conductor-answer-digit))
+  map)
+
+(defvar deckmacs-conductor-channels-mode-map
+  (let ((map (deckmacs-conductor--bind-shared-keys (make-sparse-keymap))))
+    (define-key map (kbd "j") #'deckmacs-conductor-channel-next)
+    (define-key map (kbd "n") #'deckmacs-conductor-channel-next)
+    (define-key map (kbd "k") #'deckmacs-conductor-channel-prev)
+    (define-key map (kbd "p") #'deckmacs-conductor-channel-prev)
+    (define-key map (kbd "RET") #'deckmacs-conductor-cycle-pane)
+    map))
+
+(defvar deckmacs-conductor-queue-mode-map
+  (let ((map (deckmacs-conductor--bind-shared-keys (make-sparse-keymap))))
+    (define-key map (kbd "j") #'deckmacs-conductor-queue-next)
+    (define-key map (kbd "n") #'deckmacs-conductor-queue-next)
+    (define-key map (kbd "k") #'deckmacs-conductor-queue-prev)
+    (define-key map (kbd "p") #'deckmacs-conductor-queue-prev)
+    (define-key map (kbd "RET") #'deckmacs-conductor-cycle-pane)
+    map))
+
+(defvar deckmacs-conductor-detail-mode-map
+  (deckmacs-conductor--bind-shared-keys (make-sparse-keymap)))
+
+(define-derived-mode deckmacs-conductor-channels-mode special-mode "Conductor-Ch"
+  "Left Channels pane of `*Conductor*'."
+  (setq truncate-lines t))
+
+(define-derived-mode deckmacs-conductor-queue-mode special-mode "Conductor-Q"
+  "Middle Queue pane of `*Conductor*'."
+  (setq truncate-lines t))
+
+(define-derived-mode deckmacs-conductor-detail-mode special-mode "Conductor-Detail"
+  "Right Detail pane of `*Conductor*'."
+  (setq truncate-lines nil))
+
+(defun deckmacs-conductor--active-p ()
+  "Non-nil when the current frame is displaying the 3-pane `*Conductor*'."
+  (and (get-buffer-window deckmacs-conductor-queue-buffer)
+       (get-buffer-window deckmacs-conductor-detail-buffer)))
+
+;;;###autoload
+(defun deckmacs-conductor ()
+  "Toggle the 3-pane `*Conductor*' workbench (`C-c A C')."
+  (interactive)
+  (if (deckmacs-conductor--active-p)
+      (deckmacs-conductor-quit)
+    (setq deckmacs-conductor--saved-wconf (current-window-configuration))
+    (deckmacs-conductor-render-all)
+    (delete-other-windows)
+    (let* ((w-ch (selected-window))
+           (w-q (split-window-right 25))
+           (w-det (with-selected-window w-q (split-window-right 44))))
+      (set-window-buffer w-ch deckmacs-conductor-channels-buffer)
+      (set-window-buffer w-q deckmacs-conductor-queue-buffer)
+      (set-window-buffer w-det deckmacs-conductor-detail-buffer)
+      (select-window w-q))))
+
+(provide 'deckmacs-conductor)
+;;; deckmacs-conductor.el ends here
