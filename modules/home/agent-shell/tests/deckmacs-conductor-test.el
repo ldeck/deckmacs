@@ -133,5 +133,27 @@
         (deckmacs-conductor-overview-repaint data))
       (should (string-match-p "Mission Phase DAG: ORG-1" (buffer-string))))))
 
+(ert-deftest deckmacs-conductor-compose-parses-and-submits-directive ()
+  "Topic Composer (`c') parses headers + body and fires `decknix conductor compose'."
+  (let* ((calls nil)
+         (deckmacs-decisions-command-runner
+          (lambda (label args) (push (cons label args) calls))))
+    (with-temp-buffer
+      (deckmacs-conductor-compose-mode)
+      (insert "Channel:  #pilot\n"
+              "Key:      ORG-88\n"
+              "Template: pr-delivery\n"
+              "Priority: P1\n"
+              "# comment line\n"
+              "---\n"
+              "Implement US phone check and ship.\n")
+      (cl-letf (((symbol-function 'quit-window) #'ignore))
+        (deckmacs-conductor-compose-submit)))
+    (should (= 1 (length calls)))
+    (should (equal '("conductor" "compose" "--channel" "pilot" "--key" "ORG-88"
+                     "--priority" "1" "--text" "Implement US phone check and ship."
+                     "--template" "pr-delivery")
+                   (cdar calls)))))
+
 (provide 'deckmacs-conductor-test)
 ;;; deckmacs-conductor-test.el ends here

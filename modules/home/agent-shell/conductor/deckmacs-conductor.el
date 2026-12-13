@@ -254,7 +254,7 @@
                                 (if rec (propertize "  [recommended]" 'face 'success) "")
                                 (if destr (propertize "  [confirm]" 'face 'error) "")))))
             (insert "\n"
-                    (propertize "Keys: 1-9 decide · a reply · e edit · d/z defer · ! pin · M map · m DAG · v PR · J session · q quit\n"
+                    (propertize "Keys: 1-9 decide · a reply · e edit · c compose · d/z defer · ! pin · M map · m DAG · l log · A attach · q quit\n"
                                 'face 'font-lock-comment-face))
             (add-text-properties beg (point) (list 'deckmacs-decision-card card))))
         (goto-char (point-min))))
@@ -465,6 +465,118 @@
       (user-error "Conductor overview module is not loaded"))
     (deckmacs-conductor-overview (if (string-empty-p mission) nil mission))))
 
+(defconst deckmacs-conductor-compose-buffer "*Conductor Compose*")
+
+(defvar deckmacs-conductor-compose-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "C-c C-c") #'deckmacs-conductor-compose-submit)
+    (define-key map (kbd "C-c C-k") #'deckmacs-conductor-compose-cancel)
+    map)
+  "Keymap for `deckmacs-conductor-compose-mode'.")
+
+(define-derived-mode deckmacs-conductor-compose-mode text-mode "Conductor-Compose"
+  "Lightweight directive composer for `*Conductor*' (`C-c C-c' publish, `C-c C-k' cancel)."
+  (setq header-line-format
+        " Conductor Compose   C-c C-c publish directive immediately · C-c C-k cancel"))
+
+(defun deckmacs-conductor--parse-compose-buffer (raw)
+  "Parse RAW `*Conductor Compose*' buffer into plist (:channel :key :template :priority :text).  Pure."
+  (let ((lines (split-string (or raw "") "\n"))
+        (ch "decisions")
+        (key "")
+        (tpl "")
+        (prio "2")
+        (in-body nil)
+        (body nil))
+    (dolist (ln lines)
+      (cond
+       (in-body (push ln body))
+       ((string-match "\\`#.*" ln) nil)
+       ((string-match "\\`Channel:[ \t]*\\(.*\\)\\'" ln)
+        (setq ch (string-trim (replace-regexp-in-string "\\`#" "" (match-string 1 ln)))))
+       ((string-match "\\`Key:[ \t]*\\(.*\\)\\'" ln)
+        (setq key (string-trim (match-string 1 ln))))
+       ((string-match "\\`Template:[ \t]*\\(.*\\)\\'" ln)
+        (setq tpl (string-trim (match-string 1 ln))))
+       ((string-match "\\`Priority:[ \t]*P?\\([0-3]\\)\\'" ln)
+        (setq prio (match-string 1 ln)))
+       ((string-match "\\`---" ln)
+        (setq in-body t))
+       (t nil)))
+    (list :channel (if (string-empty-p ch) "decisions" ch)
+          :key key
+          :template (if (member tpl '("" "none")) nil tpl)
+          :priority prio
+          :text (string-trim (mapconcat #'identity (nreverse body) "\n")))))
+
+(defun deckmacs-conductor-compose-submit ()
+  "Publish the directive in `*Conductor Compose*' immediately via `decknix conductor compose'."
+  (interactive)
+  (let* ((parsed (deckmacs-conductor--parse-compose-buffer (buffer-string)))
+         (ch (plist-get parsed :channel))
+         (key (plist-get parsed :key))
+         (tpl (plist-get parsed :template))
+         (prio (plist-get parsed :priority))
+         (text (plist-get parsed :text)))
+    (when (string-empty-p text)
+      (user-error "Directive body cannot be empty"))
+    (let* ((mission-key (if (string-empty-p key)
+                            (format "%s-%d" ch (truncate (float-time)))
+                          key))
+           (args (append (list "conductor" "compose"
+                               "--channel" ch
+                               "--key" mission-key
+                               "--priority" prio
+                               "--text" text)
+                         (when tpl (list "--template" tpl)))))
+      (funcall deckmacs-decisions-command-runner (format "compose-%s" mission-key) args)
+      (quit-window t))))
+
+(defun deckmacs-conductor-compose-cancel ()
+  "Abort directive composition."
+  (interactive)
+  (quit-window t)
+  (message "Directive cancelled."))
+
+;;;###autoload
+(defun deckmacs-conductor-compose ()
+  "Open `*Conductor Compose*' to push a Directive packet without waiting for any agent."
+  (interactive)
+  (let ((ch (or deckmacs-conductor--active-channel "decisions"))
+        (buf (get-buffer-create deckmacs-conductor-compose-buffer)))
+    (with-current-buffer buf
+      (deckmacs-conductor-compose-mode)
+      (erase-buffer)
+      (insert (format "Channel:  %s\n" ch)
+              "Key:      \n"
+              "Template: none\n"
+              "Priority: P2\n"
+              "# Templates: none | pr-delivery | bot-pr-ship | multi-model-review | multi-repo-rollout\n"
+              "---\n"))
+    (pop-to-buffer buf)
+    (goto-char (point-max))))
+
+(defun deckmacs-conductor-tail-log ()
+  "Open the live worker log file (`auto-revert-tail-mode') for the active card."
+  (interactive)
+  (let* ((card (deckmacs-conductor--active-card))
+         (payload (alist-get 'payload card))
+         (mission (or (alist-get 'mission_id card) ""))
+         (explicit (alist-get 'log_path payload))
+         (safe (replace-regexp-in-string "[^A-Za-z0-9]" "_" mission))
+         (logs-dir (expand-file-name "~/.local/state/decknix/conductor/logs"))
+         (found (or (and (stringp explicit) (file-readable-p explicit) explicit)
+                    (and (file-directory-p logs-dir)
+                         (car (directory-files logs-dir t (concat "\\`" (regexp-quote safe) "-.*\\.log\\'")))))) )
+    (unless found
+      (user-error "No worker log file found yet for %s (run `decknix conductor tick')" mission))
+    (let ((buf (find-file-other-window found)))
+      (with-current-buffer buf
+        (read-only-mode 1)
+        (auto-revert-tail-mode 1)
+        (goto-char (point-max)))
+      buf)))
+
 (defun deckmacs-conductor-refresh ()
   "Refresh summary from `decknix bus export-summary' and re-render all 3 panes."
   (interactive)
@@ -487,9 +599,12 @@
   (define-key map (kbd "<backtab>") #'deckmacs-conductor-cycle-pane-back)
   (define-key map (kbd "+") #'deckmacs-conductor-create-channel)
   (define-key map (kbd "N") #'deckmacs-conductor-create-channel)
+  (define-key map (kbd "c") #'deckmacs-conductor-compose)
   (define-key map (kbd "/") #'deckmacs-conductor-filter)
   (define-key map (kbd "C") #'deckmacs-conductor-clear-filter)
   (define-key map (kbd "a") #'deckmacs-conductor-answer-prompt)
+  (define-key map (kbd "A") #'deckmacs-conductor-jump-session)
+  (define-key map (kbd "l") #'deckmacs-conductor-tail-log)
   (define-key map (kbd "e") #'deckmacs-conductor-edit-and-answer)
   (define-key map (kbd "d") #'deckmacs-conductor-defer)
   (define-key map (kbd "z") #'deckmacs-conductor-defer)
