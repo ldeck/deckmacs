@@ -496,7 +496,7 @@ and the mtime check make a new request visible well before this.")
          ((decknix-agent-dispatch--text-bad (plist-get req :brief)
                                             (plist-get req :brief_sha256)))
          ((and resume (not (decknix-agent-dispatch--uuid-p resume))) "bad-resume-id")
-         ((decknix-agent-dispatch--short-strings-bad req '(:agent :name :model :mode :engine))
+         ((decknix-agent-dispatch--short-strings-bad req '(:agent :name :model :mode :thinking :engine))
           "bad-field"))))
      (t
       (cond
@@ -1117,14 +1117,16 @@ The brief is the session's first message, which also keys its tags."
                                     (let ((cfg (decknix-agent-purpose-resolve 'new-session)))
                                       (and (eq provider (plist-get cfg :provider))
                                            (plist-get cfg :model)))))
-                (model (or (plist-get spec :model) default-model)))
+                (model (or (plist-get spec :model) default-model))
+                (mode-or-thinking (or (and (eq provider 'pi) (plist-get spec :thinking))
+                                      (plist-get spec :mode))))
            (when (decknix-agent-dispatch--agent-refusal (plist-get spec :agent))
              (error "unknown agent %s" (plist-get spec :agent)))
            (let ((started-buf
                   (decknix--agent-quickaction-start
                    (plist-get spec :name) (plist-get spec :tags) (plist-get spec :workspace)
                    (plist-get spec :brief) model provider
-                   (plist-get spec :mode) t)))
+                   mode-or-thinking t)))
              (funcall callback
                       (if (bufferp started-buf)
                           started-buf
@@ -1289,7 +1291,8 @@ N is what the spawn cap would compare now, from
          (spec (list :name (or (plist-get req :name) (string-join tags "/"))
                      :tags tags :workspace ws :brief text
                      :agent (plist-get req :agent) :model (plist-get req :model)
-                     :mode (plist-get req :mode) :session_id resume)))
+                     :mode (plist-get req :mode) :thinking (plist-get req :thinking)
+                     :session_id resume)))
     (puthash id (list :req req :outcome outcome :tags tags :brief text :at now
                       :prev-spawn-at decknix-agent-dispatch--last-spawn-at)
              decknix-agent-dispatch--spawning)

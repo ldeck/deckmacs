@@ -2968,9 +2968,17 @@ workspace = project root, no tags; name is still derived automatically."
          ;; configured workhorse tier and mode without manual `C-c C-v' /
          ;; `C-c RET' each time.
          (purpose-cfg (decknix-agent-purpose-resolve 'new-session))
-         (mode (plist-get purpose-cfg :mode))
-         (model (and (eq provider (plist-get purpose-cfg :provider))
-                     (plist-get purpose-cfg :model)))
+         (pi-choice (when (and (not quick)
+                               (eq provider 'pi)
+                               (fboundp 'decknix-agent-pi-select-model-and-thinking))
+                      (decknix-agent-pi-select-model-and-thinking)))
+         (mode (if pi-choice
+                   (cdr pi-choice)
+                 (plist-get purpose-cfg :mode)))
+         (model (if pi-choice
+                    (car pi-choice)
+                  (and (eq provider (plist-get purpose-cfg :provider))
+                       (plist-get purpose-cfg :model))))
          (augmented-cmd (decknix--agent-broker-wrap-command
                          (decknix--agent-command-build provider workspace nil model)
                          broker-key))

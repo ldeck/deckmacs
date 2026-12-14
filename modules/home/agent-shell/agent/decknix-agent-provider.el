@@ -338,6 +338,89 @@ via `session/resume' (`decknix-agent-resume-native.el')."
                         (list resume-flag session-id))))
     (append base-cmd ws-args model-args resume-args)))
 
+(defconst decknix-agent-pi-thinking-levels
+  '("off" "minimal" "low" "medium" "high" "xhigh")
+  "Valid Pi thinking levels (mapped to ACP `session/set_mode' by `pi-acp').")
+
+(defcustom decknix-agent-pi-settings-file
+  (expand-file-name "~/.pi/agent/settings.json")
+  "Path to Pi's settings.json containing `enabledModels' and defaults."
+  :type 'file
+  :group 'tools)
+
+(defun decknix-agent-pi-split-model-thinking (spec)
+  "Split Pi model SPEC like `google-vertex/gemini-4-neon:high' into `(MODEL . THINKING)'.
+Only treats a trailing `:SUFFIX' as THINKING when SUFFIX is in
+`decknix-agent-pi-thinking-levels', leaving model tags intact.  Pure."
+  (if (or (null spec) (not (stringp spec)) (string-empty-p (string-trim spec)))
+      (cons nil nil)
+    (let ((s (string-trim spec)))
+      (if (string-match "\\`\\(.+\\):\\([^:/]+\\)\\'" s)
+          (let ((base (match-string 1 s))
+                (suffix (downcase (match-string 2 s))))
+            (if (member suffix decknix-agent-pi-thinking-levels)
+                (cons base suffix)
+              (cons s nil)))
+        (cons s nil)))))
+
+(defun decknix-agent-pi-read-settings (&optional file)
+  "Read Pi model and thinking defaults from FILE (default `decknix-agent-pi-settings-file').
+Returns plist `(:default-model STR :default-thinking STR :models LIST)'."
+  (let* ((path (or file decknix-agent-pi-settings-file))
+         (data (when (and path (file-readable-p path))
+                 (condition-case nil
+                     (with-temp-buffer
+                       (insert-file-contents path)
+                       (json-parse-buffer :object-type 'alist :array-type 'list))
+                   (error nil))))
+         (dprov (alist-get 'defaultProvider data))
+         (dmod (alist-get 'defaultModel data))
+         (full-default (cond
+                        ((and (stringp dprov) (stringp dmod)
+                              (not (string-empty-p dprov))
+                              (not (string-empty-p dmod)))
+                         (format "%s/%s" dprov dmod))
+                        ((stringp dmod) dmod)
+                        (t nil)))
+         (dthink (let ((th (alist-get 'defaultThinkingLevel data)))
+                   (if (and (stringp th) (member th decknix-agent-pi-thinking-levels))
+                       th
+                     "high")))
+         (enabled (delq nil (mapcar (lambda (x) (and (stringp x) x))
+                                    (alist-get 'enabledModels data))))
+         (models (if (and full-default
+                          (not (seq-some (lambda (m)
+                                           (equal (car (decknix-agent-pi-split-model-thinking m))
+                                                  full-default))
+                                         enabled)))
+                     (cons full-default enabled)
+                   enabled)))
+    (list :default-model (or full-default
+                             (car (decknix-agent-pi-split-model-thinking (car models))))
+          :default-thinking dthink
+          :models models)))
+
+(defun decknix-agent-pi-select-model-and-thinking (&optional settings)
+  "Interactively prompt for a Pi model and thinking level.
+Returns `(MODEL . THINKING)'.  Defaults come from SETTINGS (or `~/.pi/agent/settings.json')."
+  (let* ((cfg (or settings (decknix-agent-pi-read-settings)))
+         (models (plist-get cfg :models))
+         (def-model (or (plist-get cfg :default-model) ""))
+         (def-think (or (plist-get cfg :default-thinking) "high"))
+         (picked-raw (completing-read
+                      (if (string-empty-p def-model)
+                          "Pi model: "
+                        (format "Pi model (default %s): " def-model))
+                      models nil nil nil nil def-model))
+         (split (decknix-agent-pi-split-model-thinking picked-raw))
+         (base-model (or (car split) def-model))
+         (think-default (or (cdr split) def-think))
+         (thinking (completing-read
+                    (format "Pi thinking level (default %s): " think-default)
+                    decknix-agent-pi-thinking-levels
+                    nil t nil nil think-default)))
+    (cons base-model thinking)))
+
 (defun decknix--agent-make-config (provider-id augmented-cmd &optional mode model
                                               additional-roots)
   "Return an agent-shell config for PROVIDER-ID with AUGMENTED-CMD.
@@ -402,6 +485,22 @@ skills are discovered, while still working on the PR worktree."
                (decknix-agent-provider-session-modes-p provider-id))
       (setf (alist-get :default-session-mode-id base)
             (let ((m mode)) (lambda () m))))
+    ;; Pi (`pi-acp'): model switches via ACP `session/set_model' (`:default-model-id')
+    ;; and thinking level switches via ACP `session/set_mode' (`:default-session-mode-id')
+    ;; ONLY for valid thinking levels (`off'..`xhigh'), never Claude permission modes.
+    (when (eq provider-id 'pi)
+      (let* ((split (decknix-agent-pi-split-model-thinking effective-model))
+             (pi-model (car split))
+             (pi-thinking (or (and (stringp mode)
+                                   (member mode decknix-agent-pi-thinking-levels)
+                                   mode)
+                              (cdr split))))
+        (when (and (stringp pi-model) (not (string-empty-p pi-model)))
+          (setf (alist-get :default-model-id base)
+                (let ((m pi-model)) (lambda () m))))
+        (when (and (stringp pi-thinking) (not (string-empty-p pi-thinking)))
+          (setf (alist-get :default-session-mode-id base)
+                (let ((lv pi-thinking)) (lambda () lv))))))
     (setf (alist-get :client-maker base)
           (eval `(lambda (buffer)
                    (agent-shell--make-acp-client

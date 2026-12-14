@@ -458,5 +458,36 @@ which carries `claude-opus-5' and no `-5-5' variant."
     (should (equal "claude-opus-5"
                    (decknix-agent-provider-default-model 'claude-code)))))
 
+(ert-deftest decknix-provider-pi-model-and-thinking-config ()
+  "Pi splits model:thinking cleanly, reads settings.json, and sets ACP defaults safely."
+  (should (equal '("google-vertex/gemini-4-neon" . "high")
+                 (decknix-agent-pi-split-model-thinking "google-vertex/gemini-4-neon:high")))
+  (should (equal '("decknix-llm/mlx-community/Qwen3-8B-4bit" . nil)
+                 (decknix-agent-pi-split-model-thinking "decknix-llm/mlx-community/Qwen3-8B-4bit")))
+  (let ((tmp (make-temp-file "pi-settings-" nil ".json")))
+    (unwind-protect
+        (progn
+          (with-temp-file tmp
+            (insert "{\"defaultProvider\":\"google-vertex\",\"defaultModel\":\"gemini-4-neon\",\"defaultThinkingLevel\":\"medium\",\"enabledModels\":[\"google-vertex/gemini-4-neon:high\",\"openai-codex/gpt-6.2-sol\"]}"))
+          (let ((s (decknix-agent-pi-read-settings tmp)))
+            (should (equal "google-vertex/gemini-4-neon" (plist-get s :default-model)))
+            (should (equal "medium" (plist-get s :default-thinking)))
+            (should (= 2 (length (plist-get s :models))))))
+      (ignore-errors (delete-file tmp))))
+  ;; make-config for pi: sets :default-model-id + :default-session-mode-id for valid thinking,
+  ;; and still ignores Claude-only modes like "auto"!
+  (let ((decknix-agent-providers nil))
+    (decknix-agent-register-provider
+     'pi `(:make-config-fn ,(lambda () (list (cons :identifier 'pi)))
+           :acp-command-var nil :env-var nil :auth-var nil))
+    (let ((cfg1 (decknix--agent-make-config 'pi '("pi-acp") "xhigh" "openai-codex/gpt-6.2-sol")))
+      (should (equal "openai-codex/gpt-6.2-sol" (funcall (alist-get :default-model-id cfg1))))
+      (should (equal "xhigh" (funcall (alist-get :default-session-mode-id cfg1)))))
+    (let ((cfg2 (decknix--agent-make-config 'pi '("pi-acp") "auto" "google-vertex/gemini-4-neon:low")))
+      (should (equal "google-vertex/gemini-4-neon" (funcall (alist-get :default-model-id cfg2))))
+      (should (equal "low" (funcall (alist-get :default-session-mode-id cfg2)))))
+    (let ((cfg3 (decknix--agent-make-config 'pi '("pi-acp") "auto" "openai-codex/gpt-6.2-sol")))
+      (should (equal "openai-codex/gpt-6.2-sol" (funcall (alist-get :default-model-id cfg3))))
+      (should-not (alist-get :default-session-mode-id cfg3)))))
 
 (provide 'decknix-agent-provider-test)
