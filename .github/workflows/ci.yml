@@ -28,5 +28,26 @@ jobs:
         run: |
           nix run --inputs-from . nixpkgs#jq -- -e '.contractVersion != null and (.constants | length > 0)' contract/decknix-contract.json >/dev/null
 
+      - name: Run standalone Elisp ERT suites
+        run: |
+          nix run --inputs-from . nixpkgs#emacs-nox -- -Q --batch \
+            -L modules/home/agent-shell/agent \
+            -L modules/home/agent-shell/broker-rehydrate \
+            -L modules/home/agent-shell/conductor \
+            -L modules/home/agent-shell/continuity \
+            -L modules/home/agent-shell/flake-inputs \
+            -L modules/home/agent-shell/pipeline \
+            -L modules/home/agent-shell/review-threads \
+            -L modules/home/agent-shell/tests \
+            -l deckmacs-guide \
+            -l deckmacs-decisions-test \
+            -l deckmacs-conductor-test \
+            -l deckmacs-flake-inputs-test \
+            -l deckmacs-sidebar-pipeline-test \
+            -l decknix-agent-provider-test \
+            -l decknix-pr-review-view-test \
+            -l decknix-agent-continuity-test \
+            -f ert-run-tests-batch-and-exit
+
       - name: Build docs book
         run: nix run --inputs-from . nixpkgs#mdbook -- build docs
