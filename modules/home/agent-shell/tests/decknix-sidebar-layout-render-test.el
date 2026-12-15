@@ -1403,5 +1403,26 @@ hides one silently; Reviews and WIP list only the board's sessions."
     (should (equal '(:foreground "#ff5f5f" :weight bold)
                    (get-text-property (1- (length crit)) 'face crit)))))
 
+(ert-deftest decknix-layout-render--actionable-expands-open-and-urgent-not-shipped ()
+  "Actionable mode expands open PRs (including drafts) and low/urgent severities,
+and collapses claims that contain only already-shipped merged PRs."
+  (let* ((decknix-sidebar-wip-detail-mode 'actionable)
+         (decknix--layout-expanded-groups (make-hash-table :test 'equal))
+         (idle-session (list "*Claude: onboard-org/us*" nil nil "ready"))
+         (open-draft-claim
+          (list (list :pr-items (list (list :pr '((number . 13) (draft . t) (ci . ((status . "pass"))))))
+                      :wt-items (list (list :dirty t)))))
+         (failing-claim
+          (list (list :pr-items (list (list :pr '((number . 42) (ci . ((status . "fail"))))))
+                      :wt-items nil)))
+         (shipped-only-claim
+          (list (list :pr-items (list (list :pr '((number . 12))
+                                            :ship '((status . "shipped"))
+                                            :visibility 'shipped))
+                      :wt-items nil))))
+    (should (decknix--layout-should-expand-claims-p idle-session open-draft-claim))
+    (should (decknix--layout-should-expand-claims-p idle-session failing-claim))
+    (should-not (decknix--layout-should-expand-claims-p idle-session shipped-only-claim))))
+
 (provide 'decknix-sidebar-layout-render-test)
 ;;; decknix-sidebar-layout-render-test.el ends here

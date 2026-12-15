@@ -1402,9 +1402,13 @@ merged PR."
            (decknix--layout-attention-p (nth 3 session))
            (decknix--layout-expanded-p (concat "sess:" (nth 0 session)))
            (seq-some (lambda (c)
-                       (> (decknix--layout-worst-severity
-                           (plist-get c :pr-items) (plist-get c :wt-items))
-                          1))
+                       (let ((prs (plist-get c :pr-items))
+                             (wts (plist-get c :wt-items)))
+                         (or (seq-some (lambda (pr)
+                                         (not (plist-get pr :ship)))
+                                       prs)
+                             (let ((sev (decknix--layout-worst-severity prs wts)))
+                               (and (numberp sev) (<= sev 2))))))
                      claims))))
     (_ t)))
 
