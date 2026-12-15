@@ -10,8 +10,7 @@ This is **deckmacs**, the public modular Emacs distribution and multi-agent work
 
 - **mdBook site (`docs/src/` & `docs/src/SUMMARY.md`):**
   - Update the relevant page under `docs/src/` (`emacs.md`, `agent-shell/keybindings.md`, `agent-shell/workbenches.md`, `agent-shell/coordinator.md`, etc.) whenever behaviour, commands, or keybindings change.
-  - Register every new `.md` page in `docs/src/SUMMARY.md` under a clear category (zero orphaned pages, zero broken links).
-  - Keep `docs/src/agent-shell/` in sync with `decknix/docs/src/modules/ai/agent-shell/` whenever shared Agent Shell docs change.
+  - Register every new `.md` page in `docs/src/SUMMARY.md` under a clear category (zero orphaned pages, zero broken links). `deckmacs` (`https://ldeck.github.io/deckmacs/`) is the single canonical home for Emacs and Agent Shell docs.
 - **Public docs name no private org projects:** this repository is **public (MIT)**. Never include private org names, internal repositories, internal hosts, or Slack channel IDs in code, comments, tests, or docs; use neutral placeholders (`acme/widgets`, `example-org`, `ORG-123`).
 
 ### 2. Elisp & Testing Conventions
