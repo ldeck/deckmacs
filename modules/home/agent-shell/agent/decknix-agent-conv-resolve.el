@@ -337,16 +337,17 @@ alike -- while day6 was anchored, so the anchor test is what separates
 them, and it has to outrank recency because the container had been
 touched more recently than the real conversation."
   (when (and (hash-table-p convs) session-id)
-    (let ((keys nil) (meta nil) (any nil))
-      (maphash (lambda (k _) (push k keys)) convs)
-      (dolist (k (sort keys #'string<))
-        (let ((e (gethash k convs)))
-          (when (and (hash-table-p e)
-                     (member session-id (gethash "sessions" e)))
-            (unless any (setq any k))
-            (when (or (gethash "brokerKey" e) (gethash "tags" e)
-                      (gethash "model" e) (gethash "mode" e))
-              (push k meta)))))
+    (let* ((idx (decknix--agent-store-session-index convs))
+           (bucket (and idx (gethash session-id idx)))
+           (meta nil)
+           (any nil))
+      (dolist (pair bucket)
+        (let ((k (car pair))
+              (e (cdr pair)))
+          (unless any (setq any k))
+          (when (or (gethash "brokerKey" e) (gethash "tags" e)
+                    (gethash "model" e) (gethash "mode" e))
+            (push k meta))))
       (setq meta (nreverse meta))       ; back into sorted-key order
       (or (and meta
                (or
