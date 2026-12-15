@@ -613,14 +613,36 @@ every generic tag observed in the live workspace while still matching
 
 Exact match, or TAG as the leading segment of a hyphenated repo name --
 `widgetportal' names `widgetportal-integration', which is how the tags are
-written in practice.  Not a substring test: `core' would then claim
-`team-prompts-ai', which it does not name."
+written in practice.  Also strips a leading `experiment-' prefix from the
+repo name so `onboard-org' matches `experiment-onboard-org'.  Not a
+substring test: `core' would then claim `team-prompts-ai', which it does
+not name."
   (and (stringp tag) (stringp repo)
        (>= (length tag) decknix-sidebar-layout-min-tag-match)
-       (let ((short (downcase (car (last (split-string repo "/" t)))))
-             (tag (downcase tag)))
+       (let* ((short (downcase (car (last (split-string repo "/" t)))))
+              (base (replace-regexp-in-string "\\`experiment-" "" short))
+              (tag (downcase tag))
+              (prefix (concat tag "-")))
          (or (string= tag short)
-             (string-prefix-p (concat tag "-") short)))))
+             (string-prefix-p prefix short)
+             (and (not (string= base short))
+                  (or (string= tag base)
+                      (string-prefix-p prefix base)))))))
+
+(defun decknix--layout-session-workspace-matches-repo-p (session repo)
+  "Return non-nil when SESSION's own workspace directory IS REPO's checkout.  Pure.
+A session started directly inside `.../experiment-onboard-org/' is dedicated
+to that repository (unlike sessions sitting in a shared workspace root), so
+open PRs in that repo belong to it even if `linked_prs' missed a stacked PR."
+  (let* ((ws (nth 4 session))
+         (ws-clean (and (stringp ws) (directory-file-name (expand-file-name ws))))
+         (ws-base (and ws-clean (downcase (file-name-nondirectory ws-clean))))
+         (short (and (stringp repo)
+                     (not (string-empty-p repo))
+                     (downcase (car (last (split-string repo "/" t)))))))
+    (and ws-base short
+         (not (string-empty-p ws-base))
+         (string= ws-base short))))
 
 (defun decknix--layout-session-claims-repo-p (session repo)
   "Return non-nil when SESSION's tags name REPO.
@@ -976,6 +998,11 @@ which would hide the sharing."
                                 (and observed-gone
                                      (decknix--layout-pr-on-gone-worktree-p
                                       p observed-gone))
+                                ;; A session started directly inside the PR's
+                                ;; repo directory owns open PRs in that repo.
+                                (and (null (plist-get p :ship))
+                                     (decknix--layout-session-workspace-matches-repo-p
+                                      session (or (plist-get p :repo) "")))
                                 ;; Tag matching only where nothing was
                                 ;; observed: guessing from a name claimed
                                 ;; every PR of one repo and missed the three

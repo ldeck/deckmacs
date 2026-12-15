@@ -1952,5 +1952,33 @@ unknown; work moving on its own is plain, so amber is only ever you."
                  "Kargo data stale 2h"))
   (should-not (decknix--layout-ship-stale-note '(:state failed) 100.0)))
 
+(ert-deftest decknix-layout--tag-matches-experiment-prefixed-repo ()
+  "Unprefixed tags match `experiment-*' repos without allowing substring false positives."
+  (should (decknix--layout-tag-matches-repo-p "onboard-org" "acme/experiment-onboard-org"))
+  (should (decknix--layout-tag-matches-repo-p "onboard" "acme/experiment-onboard-org"))
+  (should-not (decknix--layout-tag-matches-repo-p "core" "acme/team-prompts-ai"))
+  (should-not (decknix--layout-tag-matches-repo-p "org" "acme/experiment-onboard-org")))
+
+(ert-deftest decknix-layout--session-in-repo-checkout-claims-open-prs ()
+  "A session whose workspace IS the repo checkout claims its open PRs out of dormant."
+  (let* ((sess (list "*Claude: onboard-org/us*"
+                     '("onboard-org" "us")
+                     "claude" "asking"
+                     "/tmp/ws/experiment-onboard-org/"
+                     nil
+                     '("acme/experiment-onboard-org#12")))
+         (wip-repos
+          (list `((repo . "acme/experiment-onboard-org")
+                  (prs . (((number . 8) (state . "OPEN") (draft . :false)
+                           (branch . "contacts-import/round-trip"))
+                          ((number . 9) (state . "OPEN") (draft . :false)
+                           (branch . "contacts-import/existing")))))))
+         (tree (decknix--layout-wip-tree-1 (list sess) wip-repos nil))
+         (srow (car (plist-get tree :sessions)))
+         (claimed (mapcar (lambda (p) (plist-get p :number)) (plist-get srow :prs)))
+         (dormant (plist-get (plist-get tree :dormant) :prs)))
+    (should (equal '(8 9) (sort claimed #'<)))
+    (should (null dormant))))
+
 (provide 'decknix-sidebar-layout-test)
 ;;; decknix-sidebar-layout-test.el ends here
