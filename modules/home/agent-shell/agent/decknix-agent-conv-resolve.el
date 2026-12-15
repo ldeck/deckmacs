@@ -252,23 +252,59 @@ rather than trusting list order -- see
 ;; entries listing the session-id and return the requested FIELD from one that
 ;; carries it.  Mirrors `decknix--agent-broker-scan-key-for-session-id'.
 
+(defvar decknix--agent-store-index-convs nil
+  "Weak identity token for the conversations hash-table backing the session index.")
+(defvar decknix--agent-store-index-count -1
+  "Entry count of `decknix--agent-store-index-convs' when the index was built.")
+(defvar decknix--agent-store-index-gen -1
+  "Value of `decknix--agent-tags-store-generation' when the index was built.")
+(defvar decknix--agent-store-index-table nil
+  "Cached hash-table mapping session-id -> sorted list of (conv-key . entry).")
+
+(defun decknix--agent-store-session-index (convs)
+  "Return a cached reverse index mapping session-id -> ((conv-key . entry) ...).
+Each session-id bucket is pre-sorted by conv-key (`string<') so lookups
+preserve exact deterministic tie-breaking in O(1) without sorting all
+conversations on every 2s header tick, sidebar paint, or session export."
+  (when (hash-table-p convs)
+    (let ((count (hash-table-count convs))
+          (gen (if (boundp 'decknix--agent-tags-store-generation)
+                   decknix--agent-tags-store-generation
+                 0)))
+      (unless (and decknix--agent-store-index-table
+                   (eq convs decknix--agent-store-index-convs)
+                   (= count decknix--agent-store-index-count)
+                   (= gen decknix--agent-store-index-gen))
+        (let ((idx (make-hash-table :test 'equal))
+              (keys nil))
+          (maphash (lambda (k _) (push k keys)) convs)
+          (dolist (k (sort keys #'string<))
+            (let ((entry (gethash k convs)))
+              (when (hash-table-p entry)
+                (dolist (sid (gethash "sessions" entry))
+                  (when (stringp sid)
+                    (puthash sid (nconc (gethash sid idx) (list (cons k entry))) idx))))))
+          (setq decknix--agent-store-index-convs convs
+                decknix--agent-store-index-count count
+                decknix--agent-store-index-gen gen
+                decknix--agent-store-index-table idx)))
+      decknix--agent-store-index-table)))
+
 (defun decknix--agent-store-field-scan (convs session-id field)
   "Pure: return non-empty FIELD from a CONVS entry listing SESSION-ID, or nil.
 CONVS is the conversations hash-table (conv-key -> entry hash-table); FIELD
-is a store key string (e.g. \"tags\", \"model\", \"sessionMode\").  Scans by
-sorted conv-key for deterministic tie-breaking; skips nil / empty-sequence
-values so an untagged fragment never shadows a tagged one."
+is a store key string (e.g. \"tags\", \"model\", \"sessionMode\").  Uses the
+cached O(1) session reverse index (pre-sorted by conv-key for deterministic
+tie-breaking); skips nil / empty-sequence values so an untagged fragment
+never shadows a tagged one."
   (when (and (hash-table-p convs) session-id field)
-    (let ((keys nil))
-      (maphash (lambda (k _) (push k keys)) convs)
+    (let* ((idx (decknix--agent-store-session-index convs))
+           (bucket (and idx (gethash session-id idx))))
       (catch 'hit
-        (dolist (k (sort keys #'string<))
-          (let ((entry (gethash k convs)))
-            (when (and (hash-table-p entry)
-                       (member session-id (gethash "sessions" entry)))
-              (let ((val (gethash field entry)))
-                (when (and val (or (not (sequencep val)) (> (length val) 0)))
-                  (throw 'hit val))))))
+        (dolist (pair bucket)
+          (let ((val (gethash field (cdr pair))))
+            (when (and val (or (not (sequencep val)) (> (length val) 0)))
+              (throw 'hit val))))
         nil))))
 
 (defun decknix--agent-conv-key-scan-for-session-id (convs session-id &optional anchored-p)

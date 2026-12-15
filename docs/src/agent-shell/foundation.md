@@ -200,3 +200,11 @@ and `plan`):
 Providers without session modes (Auggie, Pi) ignore the mode entirely —
 it can never break a launch.
 
+## Hitch Profiler & Responsiveness Diagnostics
+
+`decknix-perf-hitch` runs continuously by default (`50ms` threshold) across `timer-event-handler` and interactive commands, recording offenders to `*decknix-hitches*` (`M-x decknix-perf-hitch-report`) while `decknix-perf-hitch-autofile` files recurring outliers (`>= 25` hits, `>= 300ms`) into Taskwarrior (`project:decknix.perf`).
+
+- **GC attribution:** hitches with `>= 20ms` garbage collection append `[gc Xms/N]` inline so stop-the-world GC pauses are separated from slow Elisp.
+- **Anonymous timer hints:** anonymous closures include the first live buffer or symbol argument from `timer--args`.
+- **Restart-safe persistence:** freezes `>= 500ms` append JSONL records (`ts`, `ms`, `cpu_ms`, `gc_ms`, `gcs`, `label`, `buf`) to `~/.local/state/decknix/perf-hitches.jsonl` (auto-rotated at `2 MB`) so responsiveness events survive Emacs restarts and can be inspected out-of-process.
+

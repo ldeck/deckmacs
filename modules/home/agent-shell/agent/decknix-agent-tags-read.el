@@ -57,6 +57,8 @@
                   "decknix-agent-conv-resolve" (session-id &optional no-block))
 (declare-function decknix--agent-store-field-scan
                   "decknix-agent-conv-resolve" (convs session-id field))
+(declare-function decknix--agent-store-session-index
+                  "decknix-agent-conv-resolve" (convs))
 (declare-function decknix--agent-current-conv-key
                   "decknix-agent-buffer-lookup" ())
 (declare-function decknix--agent-current-session-id
@@ -209,15 +211,25 @@ pins the two-sided case."
            (found (append own nil))
            (keys nil))
       (when sessions
-        (maphash (lambda (k _v) (push k keys)) convs)
-        (dolist (k (sort keys #'string<))
-          (let ((sibling (gethash k convs)))
-            (when (and (hash-table-p sibling)
-                       (seq-intersection sessions
-                                         (gethash "sessions" sibling)
-                                         #'equal))
-              (dolist (tag (gethash "tags" sibling))
-                (cl-pushnew tag found :test #'string=))))))
+        (if (fboundp 'decknix--agent-store-session-index)
+            (let ((idx (decknix--agent-store-session-index convs))
+                  (pairs nil))
+              (dolist (sid sessions)
+                (dolist (pair (and idx (gethash sid idx)))
+                  (unless (assoc (car pair) pairs)
+                    (push pair pairs))))
+              (dolist (pair (sort pairs (lambda (a b) (string< (car a) (car b)))))
+                (dolist (tag (gethash "tags" (cdr pair)))
+                  (cl-pushnew tag found :test #'string=))))
+          (maphash (lambda (k _v) (push k keys)) convs)
+          (dolist (k (sort keys #'string<))
+            (let ((sibling (gethash k convs)))
+              (when (and (hash-table-p sibling)
+                         (seq-intersection sessions
+                                           (gethash "sessions" sibling)
+                                           #'equal))
+                (dolist (tag (gethash "tags" sibling))
+                  (cl-pushnew tag found :test #'string=)))))))
       (delete-dups found))))
 
 (defun decknix--agent-tags-for-conv-key-resolved (conv-key)

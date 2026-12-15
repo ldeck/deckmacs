@@ -558,5 +558,21 @@ It runs over every row the picker builds."
     (should-not (decknix--agent-session-conv-key '((sessionId . "s"))))
     (should-not (decknix--agent-session-conv-key '((firstUserMessage . "m"))))))
 
+(ert-deftest decknix-cr/store-field-scan--cached-index-invalidates-on-mutation ()
+  "The O(1) session reverse index preserves sorted-key tie-breaking and refreshes
+when the conversations table count or store generation changes."
+  (let ((convs (make-hash-table :test 'equal))
+        (e-b (make-hash-table :test 'equal))
+        (e-a (make-hash-table :test 'equal)))
+    (puthash "sessions" '("sid-1") e-b)
+    (puthash "tags" '("from-b") e-b)
+    (puthash "b-key" e-b convs)
+    (should (equal '("from-b") (decknix--agent-store-field-scan convs "sid-1" "tags")))
+    ;; Adding an alphabetically earlier key must invalidate the index (count changes).
+    (puthash "sessions" '("sid-1") e-a)
+    (puthash "tags" '("from-a") e-a)
+    (puthash "a-key" e-a convs)
+    (should (equal '("from-a") (decknix--agent-store-field-scan convs "sid-1" "tags")))))
+
 (provide 'decknix-agent-conv-resolve-test)
 ;;; decknix-agent-conv-resolve-test.el ends here

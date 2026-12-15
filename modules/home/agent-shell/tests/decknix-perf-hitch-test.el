@@ -52,5 +52,31 @@
     (should-not (decknix--perf-hitch-sleep-jump-p 1500 15))
     (should-not (decknix--perf-hitch-sleep-jump-p 45000 35000))))
 
+(ert-deftest decknix-perf-hitch--gc-suffix-and-persistence ()
+  "Severe hitches persist as JSONL with GC fields; tally strips `[gc ...]' suffix."
+  (let* ((tmp (make-temp-file "hitch-persist-" nil ".jsonl"))
+         (decknix-perf-hitch-persist-file tmp)
+         (decknix-perf-hitch-persist-threshold-ms 500)
+         (buf (get-buffer-create "*decknix-hitches*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer buf (erase-buffer))
+          (decknix--perf-hitch-log "TIMER foo" 120 110 0 0)
+          (decknix--perf-hitch-log "TIMER foo" 850 810 600 2)
+          (let* ((rows (decknix--perf-hitch-tally))
+                 (tmr (assoc "TIMER foo" rows))
+                 (lines (with-temp-buffer
+                          (insert-file-contents tmp)
+                          (split-string (buffer-string) "\n" t))))
+            (should (equal (cdr tmr) (list 2 970 850)))
+            (should (= 1 (length lines)))
+            (let ((rec (json-parse-string (car lines) :object-type 'alist)))
+              (should (equal "TIMER foo" (alist-get 'label rec)))
+              (should (= 850 (alist-get 'ms rec)))
+              (should (= 600 (alist-get 'gc_ms rec)))
+              (should (= 2 (alist-get 'gcs rec))))))
+      (ignore-errors (delete-file tmp))
+      (kill-buffer buf))))
+
 (provide 'decknix-perf-hitch-test)
 ;;; decknix-perf-hitch-test.el ends here

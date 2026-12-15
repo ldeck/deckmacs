@@ -25,6 +25,8 @@
 
 ;;; Code:
 
+(require 'cl-lib)
+
 (defgroup decknix-perf-hitch nil
   "Background hitch profiler for decknix."
   :group 'decknix)
@@ -48,18 +50,37 @@ work is not recorded."
   :type 'integer
   :group 'decknix-perf-hitch)
 
-(defcustom decknix-perf-hitch-sleep-wall-ms 30000
+(defcustom decknix-perf-hitch-sleep-wall-ms 15000
   "Wall-clock duration (ms) above which a timer/command is checked for OS sleep."
   :type 'integer
   :group 'decknix-perf-hitch)
 
-(defcustom decknix-perf-hitch-sleep-max-cpu-ms 2000
+(defcustom decknix-perf-hitch-sleep-max-cpu-ms 500
   "Maximum CPU run-time (ms) for a long wall-clock jump to count as OS sleep."
+  :type 'integer
+  :group 'decknix-perf-hitch)
+
+(defcustom decknix-perf-hitch-persist-file
+  (expand-file-name "~/.local/state/decknix/perf-hitches.jsonl")
+  "JSONL file where severe hitches persist across Emacs restarts.
+Set to nil to disable disk persistence."
+  :type '(choice (const :tag "Disabled" nil) file)
+  :group 'decknix-perf-hitch)
+
+(defcustom decknix-perf-hitch-persist-threshold-ms 500
+  "Minimum hitch duration (ms) to append to `decknix-perf-hitch-persist-file'."
+  :type 'integer
+  :group 'decknix-perf-hitch)
+
+(defcustom decknix-perf-hitch-persist-max-bytes (* 2 1024 1024)
+  "Rotate `decknix-perf-hitch-persist-file' to `.1' when it exceeds this size."
   :type 'integer
   :group 'decknix-perf-hitch)
 
 (defvar decknix--perf-hitch-cmd-start nil)
 (defvar decknix--perf-hitch-cmd-cpu-start nil)
+(defvar decknix--perf-hitch-cmd-gc-start nil)
+(defvar decknix--perf-hitch-cmd-gcs-start nil)
 (defvar decknix--perf-hitch-active nil
   "Non-nil while the profiler's advice/hooks are installed.")
 
@@ -84,35 +105,88 @@ a closure capturing large state cannot produce a multi-KB log line."
               (condition-case nil (format "%S" fn) (error "closure"))
               70 nil nil "…")))))
 
-(defun decknix--perf-hitch-log (label ms)
-  "Append a hitch of MS milliseconds for LABEL to `*decknix-hitches*'."
-  (with-current-buffer (get-buffer-create "*decknix-hitches*")
-    (goto-char (point-max))
-    (insert (format "%s %6.0fms  %s\n"
-                    (format-time-string "%H:%M:%S.%3N") ms label))
-    (when (> (line-number-at-pos) (+ decknix-perf-hitch-keep-lines 200))
-      (goto-char (point-min))
-      (forward-line 200)
-      (delete-region (point-min) (point)))))
+(defun decknix--perf-hitch-timer-label (timer)
+  "Return a bounded human-readable label for TIMER, hinting args for closures."
+  (let* ((fn (ignore-errors (timer--function timer)))
+         (base (decknix--perf-hitch-fn-label fn)))
+    (if (symbolp fn)
+        base
+      (let* ((targs (ignore-errors (timer--args timer)))
+             (hint (cl-loop for a in targs
+                            when (and (bufferp a) (buffer-live-p a))
+                            return (format "buf:%s" (buffer-name a))
+                            when (and (symbolp a) a (not (booleanp a)))
+                            return (symbol-name a))))
+        (if hint
+            (truncate-string-to-width (format "%s (%s)" base hint) 78 nil nil "…")
+          base)))))
+
+(defun decknix--perf-hitch-persist (label ms cpu-ms gc-ms gcs)
+  "Append one JSONL record for a severe hitch to `decknix-perf-hitch-persist-file'.
+Never signals or blocks Emacs if the filesystem is unavailable."
+  (when (and decknix-perf-hitch-persist-file
+             (>= ms decknix-perf-hitch-persist-threshold-ms))
+    (ignore-errors
+      (let ((dir (file-name-directory decknix-perf-hitch-persist-file)))
+        (when (and dir (not (file-directory-p dir)))
+          (make-directory dir t)))
+      (when (file-exists-p decknix-perf-hitch-persist-file)
+        (let ((sz (file-attribute-size (file-attributes decknix-perf-hitch-persist-file))))
+          (when (and (integerp sz) (>= sz decknix-perf-hitch-persist-max-bytes))
+            (rename-file decknix-perf-hitch-persist-file
+                         (concat decknix-perf-hitch-persist-file ".1") t))))
+      (let ((line (concat
+                   (json-serialize
+                    `((ts . ,(format-time-string "%Y-%m-%dT%H:%M:%S%z"))
+                      (ms . ,(round ms))
+                      (cpu_ms . ,(if (numberp cpu-ms) (round cpu-ms) 0))
+                      (gc_ms . ,(if (numberp gc-ms) (round gc-ms) 0))
+                      (gcs . ,(or gcs 0))
+                      (label . ,label)
+                      (buf . ,(buffer-name (current-buffer)))))
+                   "\n"))
+            (write-region-inhibit-fsync t))
+        (write-region line nil decknix-perf-hitch-persist-file t 'silent)))))
+
+(defun decknix--perf-hitch-log (label ms &optional cpu-ms gc-ms gcs)
+  "Append a hitch of MS milliseconds for LABEL to `*decknix-hitches*'.
+When GC-MS >= 20ms, appends an inline `[gc Xms/N]' suffix (stripped during
+tally grouping) and persists severe hitches to `decknix-perf-hitch-persist-file'."
+  (let ((gc-note (if (and (numberp gc-ms) (>= gc-ms 20))
+                     (format " [gc %.0fms/%d]" gc-ms (or gcs 0))
+                   "")))
+    (with-current-buffer (get-buffer-create "*decknix-hitches*")
+      (goto-char (point-max))
+      (insert (format "%s %6.0fms  %s%s\n"
+                      (format-time-string "%H:%M:%S.%3N") ms label gc-note))
+      (when (> (line-number-at-pos) (+ decknix-perf-hitch-keep-lines 200))
+        (goto-char (point-min))
+        (forward-line 200)
+        (delete-region (point-min) (point))))
+    (decknix--perf-hitch-persist label ms cpu-ms gc-ms gcs)))
 
 (defun decknix--perf-hitch-timer-advice (orig &rest args)
   "Around-advice for `timer-event-handler' that logs slow timers."
   (let ((t0 (float-time))
-        (cpu0 (get-internal-run-time)))
+        (cpu0 (get-internal-run-time))
+        (gc0 gc-elapsed)
+        (gcs0 gcs-done))
     (unwind-protect (apply orig args)
       (let ((ms (* 1000 (- (float-time) t0)))
-            (cpu-ms (* 1000 (float-time (time-subtract (get-internal-run-time) cpu0)))))
+            (cpu-ms (* 1000 (float-time (time-subtract (get-internal-run-time) cpu0))))
+            (gc-ms (* 1000 (- gc-elapsed gc0)))
+            (gcs (- gcs-done gcs0)))
         (when (and (>= ms (* 1000 decknix-perf-hitch-threshold))
                    (not (decknix--perf-hitch-sleep-jump-p ms cpu-ms)))
           (decknix--perf-hitch-log
-           (format "TIMER %s"
-                   (decknix--perf-hitch-fn-label
-                    (ignore-errors (timer--function (car args)))))
-           ms))))))
+           (format "TIMER %s" (decknix--perf-hitch-timer-label (car args)))
+           ms cpu-ms gc-ms gcs))))))
 
 (defun decknix--perf-hitch-pre ()
   (setq decknix--perf-hitch-cmd-start (float-time)
-        decknix--perf-hitch-cmd-cpu-start (get-internal-run-time)))
+        decknix--perf-hitch-cmd-cpu-start (get-internal-run-time)
+        decknix--perf-hitch-cmd-gc-start gc-elapsed
+        decknix--perf-hitch-cmd-gcs-start gcs-done))
 
 (defun decknix--perf-hitch-post ()
   (when (and decknix--perf-hitch-cmd-start this-command)
@@ -120,11 +194,16 @@ a closure capturing large state cannot produce a multi-KB log line."
           (cpu-ms (and decknix--perf-hitch-cmd-cpu-start
                        (* 1000 (float-time
                                 (time-subtract (get-internal-run-time)
-                                               decknix--perf-hitch-cmd-cpu-start))))))
+                                               decknix--perf-hitch-cmd-cpu-start)))))
+          (gc-ms (and decknix--perf-hitch-cmd-gc-start
+                      (* 1000 (- gc-elapsed decknix--perf-hitch-cmd-gc-start))))
+          (gcs (and decknix--perf-hitch-cmd-gcs-start
+                    (- gcs-done decknix--perf-hitch-cmd-gcs-start))))
       (when (and (>= ms (* 1000 decknix-perf-hitch-threshold))
                  (not (decknix--perf-hitch-sleep-jump-p ms cpu-ms)))
         (decknix--perf-hitch-log
-         (format "CMD %s" (decknix--perf-hitch-fn-label this-command)) ms)))))
+         (format "CMD %s" (decknix--perf-hitch-fn-label this-command))
+         ms cpu-ms gc-ms gcs)))))
 
 (defun decknix-perf-hitch-start ()
   "Start the background hitch profiler (idempotent)."
@@ -168,7 +247,8 @@ a closure capturing large state cannot produce a multi-KB log line."
                       (line-beginning-position) (line-end-position))))
               (when (string-match "\\([0-9]+\\)ms  \\(.*\\)\\'" l)
                 (let* ((ms (string-to-number (match-string 1 l)))
-                       (k (match-string 2 l))
+                       (raw-k (match-string 2 l))
+                       (k (replace-regexp-in-string " \\[gc [0-9]+ms/[0-9]+\\]\\'" "" raw-k))
                        (v (gethash k counts (list 0 0 0))))
                   (puthash k (list (1+ (nth 0 v))
                                    (+ (nth 1 v) ms)

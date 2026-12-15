@@ -74,6 +74,10 @@
   "`float-time' when we last validated the tag-store cache on disk.
 Used to throttle `file-exists-p' / `file-attributes' syscalls and the
 v1→v2 migration walk on hot paths (sidebar refresh, group-by-conv).")
+(defvar decknix--agent-tags-store-generation 0
+  "Monotonic counter incremented whenever the cached tag store reloads or writes.
+Used by `decknix--agent-store-session-index' to invalidate its O(1)
+session-id reverse index without rescanning all conversations.")
 (defconst decknix--agent-tags-cache-ttl 1.0
   "Seconds to trust `decknix--agent-tags-cache' without re-checking disk.
 The sidebar refresh timer calls `decknix--agent-tags-read' O(N) times per
@@ -173,7 +177,9 @@ or walking the store for orphaned v1 entries."
                 (make-hash-table :test 'equal)))
         (setq decknix--agent-tags-snapshot
               (decknix--agent-tags-snapshot-of decknix--agent-tags-cache))
-        (setq decknix--agent-tags-cache-mtime current-mtime)))
+        (setq decknix--agent-tags-cache-mtime current-mtime)
+        (setq decknix--agent-tags-store-generation
+              (1+ decknix--agent-tags-store-generation))))
     (let ((store decknix--agent-tags-cache))
       ;; Ensure root keys exist.
       (unless (gethash "conversations" store)
@@ -316,7 +322,9 @@ Maintains a rolling backup at `agent-sessions.json.bak'."
           (setq decknix--agent-tags-cache store
                 decknix--agent-tags-cache-mtime
                 (file-attribute-modification-time
-                 (file-attributes file)))
+                 (file-attributes file))
+                decknix--agent-tags-store-generation
+                (1+ decknix--agent-tags-store-generation))
           (let* ((now (decknix--agent-tags-snapshot-of store))
                  (changed (and decknix--agent-tags-snapshot
                                (decknix--agent-tags-changed-keys
