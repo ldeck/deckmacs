@@ -51,5 +51,28 @@
               (should (string-match-p "+42 commits, 342d behind" txt)))))
       (ignore-errors (delete-file tmp)))))
 
+(ert-deftest deckmacs-flake-inputs-system-version-footer-clean-and-pending ()
+  (let* ((clean '((active_system
+                   . (((name . "decknix") (mode . "override") (active_rev . "8aafb89")
+                       (target_rev . "8aafb89") (pending_commits . 0) (dirty_files . 0)
+                       (behind_origin . 0) (switch_needed . :false))
+                      ((name . "deckmacs") (mode . "override") (active_rev . "542740a")
+                       (target_rev . "542740a") (pending_commits . 0) (dirty_files . 0)
+                       (behind_origin . 0) (switch_needed . :false))))))
+         (pending '((active_system
+                     . (((name . "decknix") (mode . "override") (active_rev . "66f241f")
+                         (target_rev . "8aafb89") (pending_commits . 2) (dirty_files . 0)
+                         (behind_origin . 0) (switch_needed . t))
+                        ((name . "deckmacs") (mode . "override") (active_rev . "79c9e7f")
+                         (target_rev . "542740a") (pending_commits . 1) (dirty_files . 2)
+                         (behind_origin . 0) (switch_needed . t))))))
+         (l-clean (deckmacs-flake-inputs-format-system-footer clean 52))
+         (l-pend (deckmacs-flake-inputs-format-system-footer pending 56)))
+    (should (string-match-p "System" l-clean))
+    (should (string-match-p "dnx 8aafb89 · dmc 542740a ✓" l-clean))
+    (should (eq (get-text-property (1- (length l-clean)) 'face l-clean) 'success))
+    (should (string-match-p "dnx 66f241f (\\+2) · dmc 79c9e7f (\\+1\\*)" l-pend))
+    (should (eq (get-text-property (1- (length l-pend)) 'face l-pend) 'warning))))
+
 (provide 'deckmacs-flake-inputs-test)
 ;;; deckmacs-flake-inputs-test.el ends here

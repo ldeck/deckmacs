@@ -135,12 +135,78 @@ Keys: :total :behind :live-behind :scheduled-behind :updated :behind-names."
          'deckmacs-flake-inputs-footer t
          'help-echo tip)))))
 
+(defun deckmacs-flake-inputs--short-comp (name)
+  "Compact sidebar abbreviation for system component NAME."
+  (pcase name
+    ("decknix" "dnx")
+    ("deckmacs" "dmc")
+    ("nc-config" "nc")
+    (_ name)))
+
+(defun deckmacs-flake-inputs-format-system-footer (data width)
+  "Format a compact 1-line active `decknix'/`deckmacs' version & pending-switch footer.
+Accounts for local `[switch.overrides]' pending commits and dirty working trees.  Pure."
+  (let ((comps (and (listp data) (alist-get 'active_system data))))
+    (when (and (listp comps) (> (length comps) 0))
+      (let* ((avail-w (max 24 (or width 48)))
+             (lead "  System")
+             (any-pending nil)
+             (parts nil)
+             (tip-lines nil))
+        (dolist (c comps)
+          (let* ((name (or (alist-get 'name c) "?"))
+                 (mode (or (alist-get 'mode c) "locked"))
+                 (active (or (alist-get 'active_rev c) "?"))
+                 (target (or (alist-get 'target_rev c) active))
+                 (pend (or (alist-get 'pending_commits c) 0))
+                 (dirty (or (alist-get 'dirty_files c) 0))
+                 (behind-orig (or (alist-get 'behind_origin c) 0))
+                 (needed (or (eq (alist-get 'switch_needed c) t) (> pend 0) (> dirty 0)))
+                 (short-name (deckmacs-flake-inputs--short-comp name))
+                 (delta (cond
+                         ((and (> pend 0) (> dirty 0)) (format " (+%d*)" pend))
+                         ((> pend 0) (format " (+%d)" pend))
+                         ((> dirty 0) " (*)")
+                         (t ""))))
+            (when needed (setq any-pending t))
+            (when (or (member name '("decknix" "deckmacs")) needed)
+              (push (format "%s %s%s" short-name active delta) parts))
+            (push (format "  %-10s [%s] active %s -> %s%s%s%s"
+                          name mode active target
+                          (if (> pend 0) (format " · +%d pending switch" pend) "")
+                          (if (> dirty 0) (format " · %d dirty" dirty) "")
+                          (if (> behind-orig 0) (format " · %d behind origin" behind-orig) ""))
+                  tip-lines)))
+        (let* ((right (concat (mapconcat #'identity (nreverse parts) " · ")
+                              (if any-pending "" " ✓")))
+               (face (if any-pending 'warning 'success))
+               (max-right (max 12 (- avail-w (string-width lead) 1)))
+               (right-fit (truncate-string-to-width right max-right nil nil "…"))
+               (pad (max 1 (- avail-w (string-width lead) (string-width right-fit))))
+               (tip (concat
+                     (if any-pending
+                         "Pending system changes (run `decknix switch --restart-emacs'):\n"
+                       "Active system matches configured checkouts/pins:\n")
+                     (mapconcat #'identity (nreverse tip-lines) "\n")
+                     "\nClick or press RET to open *Flake Inputs*.")))
+          (propertize
+           (concat (propertize lead 'face 'font-lock-comment-face)
+                   (make-string pad ?\s)
+                   (propertize right-fit 'face face))
+           'mouse-face 'highlight
+           'keymap deckmacs-flake-inputs--footer-map
+           'deckmacs-system-version-footer t
+           'help-echo tip))))))
+
 (defun deckmacs-flake-inputs-render-footer (line-num width)
-  "Insert a 1-line Flake Inputs footer at point for WIDTH.  Return LINE-NUM."
-  (when-let* ((data (deckmacs-flake-inputs--read))
-              (line (deckmacs-flake-inputs-format-footer data width)))
-    (insert line "\n")
-    (setq line-num (1+ line-num)))
+  "Insert compact System version and Flake Inputs footer lines for WIDTH.  Return LINE-NUM."
+  (when-let* ((data (deckmacs-flake-inputs--read)))
+    (when-let* ((sys-line (deckmacs-flake-inputs-format-system-footer data width)))
+      (insert sys-line "\n")
+      (setq line-num (1+ line-num)))
+    (when-let* ((line (deckmacs-flake-inputs-format-footer data width)))
+      (insert line "\n")
+      (setq line-num (1+ line-num))))
   line-num)
 
 (defun deckmacs-flake-inputs--format-status-cell (item)
@@ -255,6 +321,36 @@ Keys: :total :behind :live-behind :scheduled-behind :updated :behind-names."
                         (plist-get sum :updated)
                         (plist-get sum :total)
                         (plist-get sum :behind)))
+        (when-let* ((comps (alist-get 'active_system data)))
+          (insert "\n"
+                  (propertize "=== Active System (switch status) ===" 'face 'bold)
+                  "\n")
+          (insert (propertize
+                   (format "  %-14s %-10s %-10s %-10s %s\n"
+                           "COMPONENT" "MODE" "ACTIVE" "TARGET" "STATUS")
+                   'face 'font-lock-comment-face))
+          (dolist (c comps)
+            (let* ((name (or (alist-get 'name c) "?"))
+                   (mode (or (alist-get 'mode c) "locked"))
+                   (active (or (alist-get 'active_rev c) "?"))
+                   (target (or (alist-get 'target_rev c) active))
+                   (pend (or (alist-get 'pending_commits c) 0))
+                   (dirty (or (alist-get 'dirty_files c) 0))
+                   (behind-o (or (alist-get 'behind_origin c) 0))
+                   (needed (or (eq (alist-get 'switch_needed c) t) (> pend 0) (> dirty 0)))
+                   (st-txt (cond
+                            ((and (> pend 0) (> dirty 0))
+                             (format "+%d commit(s), %d dirty (switch pending)" pend dirty))
+                            ((> pend 0)
+                             (format "+%d commit(s) pending switch" pend))
+                            ((> dirty 0)
+                             (format "%d dirty file(s) pending switch" dirty))
+                            ((> behind-o 0)
+                             (format "✓ active (%d behind origin)" behind-o))
+                            (t "✓ active")))
+                   (st-face (if needed 'warning 'success)))
+              (insert (format "  %-14s %-10s %-10s %-10s " name mode active target))
+              (insert (propertize st-txt 'face st-face) "\n"))))
         (dolist (it items)
           (let ((fl (or (alist-get 'flake it) "unknown")))
             (unless (gethash fl by-flake)
