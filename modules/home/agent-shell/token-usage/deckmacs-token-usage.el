@@ -486,6 +486,8 @@ os.replace(tmp_path, out_path)
          (inhibit-read-only t))
     (erase-buffer)
     (insert (deckmacs-token-usage-render accounts items))
+    (when (fboundp 'deckmacs-flake-inputs-insert-workbench-footer)
+      (deckmacs-flake-inputs-insert-workbench-footer))
     (goto-char (point-min))))
 
 (defvar deckmacs-token-usage-mode-map

@@ -220,6 +220,8 @@
                                                      ((equal st "blocked") 'error)
                                                      (t 'font-lock-keyword-face)))
                           (or (alist-get 'phase_bar p) ""))))))
+    (when (fboundp 'deckmacs-flake-inputs-insert-workbench-footer)
+      (deckmacs-flake-inputs-insert-workbench-footer))
     (goto-char (point-min))))
 
 (defun deckmacs-conductor-overview-show-portfolio ()

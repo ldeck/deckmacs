@@ -541,6 +541,8 @@ Calls CALLBACK with `(OK SVG-OR-ERR)'."
         (line (line-number-at-pos)))
     (erase-buffer)
     (insert (decknix-plan-review-render decknix-plan-review--state))
+    (when (fboundp 'deckmacs-flake-inputs-insert-workbench-footer)
+      (deckmacs-flake-inputs-insert-workbench-footer))
     (goto-char (point-min))
     (forward-line (1- line))))
 

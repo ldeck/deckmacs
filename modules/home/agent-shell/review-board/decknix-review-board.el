@@ -816,6 +816,8 @@ Laid out with the same cells as a row, so the two cannot drift."
             (dolist (row rows) (decknix-review-board--insert-row row title-width))
           (insert (propertize "    (none)\n" 'face 'font-lock-comment-face)))
         (insert "\n")))
+    (when (fboundp 'deckmacs-flake-inputs-insert-workbench-footer)
+      (deckmacs-flake-inputs-insert-workbench-footer))
     (goto-char (point-min))
     (forward-line (1- line))))
 

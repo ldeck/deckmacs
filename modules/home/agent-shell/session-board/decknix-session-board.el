@@ -223,6 +223,8 @@ already confirmed."
                                    (t 'default))
                        'decknix-session-board-row row)
                       "\n"))))))
+    (when (fboundp 'deckmacs-flake-inputs-insert-workbench-footer)
+      (deckmacs-flake-inputs-insert-workbench-footer))
     (if (eq decknix-session-board-layout 'kanban)
         (goto-char (min pos (point-max)))
       (goto-char (point-min))

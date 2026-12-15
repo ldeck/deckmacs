@@ -74,5 +74,32 @@
     (should (string-match-p "dnx 66f241f (\\+2) · dmc 79c9e7f (\\+1\\*)" l-pend))
     (should (eq (get-text-property (1- (length l-pend)) 'face l-pend) 'warning))))
 
+(ert-deftest deckmacs-flake-inputs-workbench-footer-shows-versions-and-updates ()
+  (let* ((clean '((total . 2)
+                  (behind . 0)
+                  (items . (((state . "current")) ((state . "current"))))
+                  (active_system
+                   . (((name . "decknix") (mode . "override") (active_rev . "819d599")
+                       (target_rev . "819d599") (pending_commits . 0) (dirty_files . 0)
+                       (switch_needed . :false))
+                      ((name . "deckmacs") (mode . "override") (active_rev . "a1c5762")
+                       (target_rev . "a1c5762") (pending_commits . 0) (dirty_files . 0)
+                       (switch_needed . :false))))))
+         (dirty '((total . 4)
+                  (behind . 3)
+                  (items . (((state . "behind")) ((state . "behind")) ((state . "behind")) ((state . "current"))))
+                  (active_system
+                   . (((name . "decknix") (mode . "override") (active_rev . "66f241f")
+                       (target_rev . "819d599") (pending_commits . 2) (dirty_files . 0)
+                       (switch_needed . t))
+                      ((name . "deckmacs") (mode . "override") (active_rev . "79c9e7f")
+                       (target_rev . "a1c5762") (pending_commits . 1) (dirty_files . 1)
+                       (switch_needed . t))))))
+         (fc (deckmacs-flake-inputs-format-workbench-footer clean))
+         (fd (deckmacs-flake-inputs-format-workbench-footer dirty)))
+    (should (string-match-p "decknix 819d599 · deckmacs a1c5762 ✓ · all inputs current" fc))
+    (should (get-text-property 0 'deckmacs-workbench-version-footer fc))
+    (should (string-match-p "decknix 66f241f (\\+2) · deckmacs 79c9e7f (\\+1\\*) · 3 inputs behind" fd))))
+
 (provide 'deckmacs-flake-inputs-test)
 ;;; deckmacs-flake-inputs-test.el ends here

@@ -344,6 +344,8 @@ Returns nil when DATA is nil or has zero open decisions."
                                   (if destr (propertize "  [confirm]" 'face 'error) ""))))))
             (insert "\n")
             (add-text-properties beg (point) (list 'deckmacs-decision-card card))))))
+    (when (fboundp 'deckmacs-flake-inputs-insert-workbench-footer)
+      (deckmacs-flake-inputs-insert-workbench-footer))
     (goto-char (min pt (point-max)))))
 
 ;;;###autoload

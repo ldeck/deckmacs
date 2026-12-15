@@ -795,6 +795,8 @@ truncated."
         (line (line-number-at-pos)))
     (erase-buffer)
     (insert (decknix-pr-review-view-render decknix-pr-review-view--data))
+    (when (fboundp 'deckmacs-flake-inputs-insert-workbench-footer)
+      (deckmacs-flake-inputs-insert-workbench-footer))
     (goto-char (point-min))
     (forward-line (1- line))))
 

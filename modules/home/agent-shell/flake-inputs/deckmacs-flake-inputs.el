@@ -198,6 +198,79 @@ Accounts for local `[switch.overrides]' pending commits and dirty working trees.
            'deckmacs-system-version-footer t
            'help-echo tip))))))
 
+(defun deckmacs-flake-inputs-format-workbench-footer (data)
+  "Format a clickable 1-line System version & pending-updates footer for custom workbenches.
+Shows active `deckmacs' and `decknix' revisions, pending local override/switch
+changes (`+N', `*'), and upstream flake input drift (`N inputs behind').  Pure."
+  (when (listp data)
+    (let* ((comps (alist-get 'active_system data))
+           (sum (deckmacs-flake-inputs--summarize data))
+           (behind (or (plist-get sum :behind) 0))
+           (total (or (plist-get sum :total) 0))
+           (any-pending nil)
+           (comp-parts nil)
+           (tip-lines nil))
+      (dolist (c comps)
+        (let* ((name (or (alist-get 'name c) "?"))
+               (mode (or (alist-get 'mode c) "locked"))
+               (active (or (alist-get 'active_rev c) "?"))
+               (target (or (alist-get 'target_rev c) active))
+               (pend (or (alist-get 'pending_commits c) 0))
+               (dirty (or (alist-get 'dirty_files c) 0))
+               (behind-o (or (alist-get 'behind_origin c) 0))
+               (needed (or (eq (alist-get 'switch_needed c) t) (> pend 0) (> dirty 0)))
+               (delta (cond
+                       ((and (> pend 0) (> dirty 0)) (format " (+%d*)" pend))
+                       ((> pend 0) (format " (+%d)" pend))
+                       ((> dirty 0) " (*)")
+                       (t ""))))
+          (when needed (setq any-pending t))
+          (when (or (member name '("deckmacs" "decknix")) needed)
+            (push (format "%s %s%s" name active delta) comp-parts))
+          (push (format "  %-10s [%s] active %s -> %s%s%s%s"
+                        name mode active target
+                        (if (> pend 0) (format " · +%d pending switch" pend) "")
+                        (if (> dirty 0) (format " · %d dirty" dirty) "")
+                        (if (> behind-o 0) (format " · %d behind origin" behind-o) ""))
+                tip-lines)))
+      (when (or comp-parts (> total 0))
+        (let* ((ver-str (if comp-parts
+                            (mapconcat #'identity (nreverse comp-parts) " · ")
+                          "system"))
+               (upd-str (cond
+                         ((and any-pending (> behind 0))
+                          (format " · %d input%s behind" behind (if (= behind 1) "" "s")))
+                         ((> behind 0)
+                          (format " · %d input%s behind" behind (if (= behind 1) "" "s")))
+                         (any-pending " · switch pending")
+                         (t " ✓ · all inputs current")))
+               (face (cond
+                      (any-pending 'warning)
+                      ((> behind 0) 'font-lock-comment-face)
+                      (t 'success)))
+               (line (concat (propertize "  System: " 'face 'font-lock-comment-face)
+                             (propertize (concat ver-str upd-str) 'face face)
+                             (propertize "   [RET: *Flake Inputs*]" 'face 'font-lock-comment-face)))
+               (tip (concat
+                     "Active system & flake input status:\n"
+                     (if tip-lines (concat (mapconcat #'identity (nreverse tip-lines) "\n") "\n") "")
+                     (format "Upstream flake inputs: %d/%d behind\n" behind total)
+                     "Click or press RET on this line to open *Flake Inputs*.")))
+          (propertize line
+                      'mouse-face 'highlight
+                      'keymap deckmacs-flake-inputs--footer-map
+                      'deckmacs-workbench-version-footer t
+                      'help-echo tip))))))
+
+(defun deckmacs-flake-inputs-insert-workbench-footer ()
+  "Insert the clickable System version & updates footer at point (zero subprocesses)."
+  (when-let* ((data (deckmacs-flake-inputs--read))
+              (line (deckmacs-flake-inputs-format-workbench-footer data)))
+    (insert "\n"
+            (propertize "────────────────────────────────────────────────────────────────────────\n"
+                        'face 'font-lock-comment-face)
+            line "\n")))
+
 (defun deckmacs-flake-inputs-render-footer (line-num width)
   "Insert compact System version and Flake Inputs footer lines for WIDTH.  Return LINE-NUM."
   (when-let* ((data (deckmacs-flake-inputs--read)))

@@ -215,6 +215,8 @@
         (line (line-number-at-pos)))
     (erase-buffer)
     (insert (decknix-task-journey-render decknix-task-journey--lineage))
+    (when (fboundp 'deckmacs-flake-inputs-insert-workbench-footer)
+      (deckmacs-flake-inputs-insert-workbench-footer))
     (goto-char (point-min))
     (forward-line (1- line))))
 

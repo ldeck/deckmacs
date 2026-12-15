@@ -271,6 +271,8 @@
             (when-let* ((g (deckmacs-guide-conductor-detail card)))
               (insert g))
             (add-text-properties beg (point) (list 'deckmacs-decision-card card))))
+        (when (fboundp 'deckmacs-flake-inputs-insert-workbench-footer)
+          (deckmacs-flake-inputs-insert-workbench-footer))
         (goto-char (point-min))))
     buf))
 
