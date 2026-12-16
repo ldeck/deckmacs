@@ -384,5 +384,62 @@
       (ignore-errors (delete-directory tmp-ws t))
       (ignore-errors (delete-directory tmp-state t)))))
 
+(ert-deftest decknix-pr-review-view--summary-shows-requested-reviewers ()
+  "PR summary renders requested user & team reviewers cleanly."
+  (let* ((pr '((title . "Fix auth")
+               (state . "OPEN")
+               (reviewRequests . (((login . "fabiogm"))
+                                  ((slug . "connect"))))))
+         (out (decknix-pr-review-view-render-summary pr)))
+    (should (string-match-p "reviewers" out))
+    (should (string-match-p "@fabiogm" out))
+    (should (string-match-p "@connect" out))))
+
+(ert-deftest decknix-pr-review-diff--line-numbers-and-inline-comments-overlay-and-edit ()
+  "Diff decoration overlays old/new line numbers and renders/edits inline comments."
+  (let ((vbuf (generate-new-buffer " *test-pr-view*"))
+        (dbuf (generate-new-buffer " *test-pr-diff*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer vbuf
+            (setq decknix-pr-review-view--pr '("acme" "widgets" 42 "https://github.com/acme/widgets/pull/42")
+                  decknix-pr-review-view--data
+                  (list :threads (list (list :path "src/Foo.kt" :line 11 :resolved nil
+                                             :comments (list (list :author "alice" :body "nit: rename x"))))
+                        :plan '((verdict . "APPROVE")
+                                (body . "LGTM.")
+                                (inline_comments . (((path . "src/Foo.kt") (line . 11) (body . "fix: null check"))))))))
+          (with-current-buffer dbuf
+            (insert "diff --git a/src/Foo.kt b/src/Foo.kt\n"
+                    "--- a/src/Foo.kt\n"
+                    "+++ b/src/Foo.kt\n"
+                    "@@ -10,2 +10,2 @@\n"
+                    " val a = 1\n"
+                    "-val b = old()\n"
+                    "+val b = new()\n")
+            (setq decknix-pr-review-diff--view-buffer vbuf)
+            (decknix-pr-review-diff-decorate)
+            (let* ((ovs (overlays-in (point-min) (point-max)))
+                   (before-strs (delq nil (mapcar (lambda (o) (overlay-get o 'before-string)) ovs)))
+                   (after-strs (delq nil (mapcar (lambda (o) (overlay-get o 'after-string)) ovs))))
+              (should (seq-some (lambda (s) (string-match-p "10   10 │" s)) before-strs))
+              (should (seq-some (lambda (s) (string-match-p "11    · │" s)) before-strs))
+              (should (seq-some (lambda (s) (string-match-p "·   11 │" s)) before-strs))
+              (should (seq-some (lambda (s) (string-match-p "💬 @alice: nit: rename x" s)) after-strs))
+              (should (seq-some (lambda (s) (string-match-p "✎ DRAFT \\[#1\\]: fix: null check" s)) after-strs)))
+            ;; Edit the draft inline comment directly from the diff line
+            (goto-char (point-min))
+            (search-forward "+val b = new()")
+            (beginning-of-line)
+            (cl-letf (((symbol-function 'decknix-pr-review-view--save-and-paint)
+                       (lambda (p) (setq decknix-pr-review-view--data
+                                         (plist-put decknix-pr-review-view--data :plan p)))))
+              (decknix-pr-review-diff-edit-comment-at-point "fix: guard null b"))
+            (let* ((plan (with-current-buffer vbuf (plist-get decknix-pr-review-view--data :plan)))
+                   (c0 (car (alist-get 'inline_comments plan))))
+              (should (equal "fix: guard null b" (alist-get 'body c0))))))
+      (kill-buffer vbuf)
+      (kill-buffer dbuf))))
+
 (provide 'decknix-pr-review-view-test)
 ;;; decknix-pr-review-view-test.el ends here

@@ -41,7 +41,7 @@
   "Runs `gh' with ARGS and calls CALLBACK with (OK OUTPUT).  Tests replace it.")
 
 (defconst decknix-pr-review-view-pr-fields
-  "title,author,body,state,isDraft,reviewDecision,statusCheckRollup,reviews,headRefName,headRefOid,baseRefName,additions,deletions,changedFiles,createdAt,updatedAt,url"
+  "title,author,body,state,isDraft,reviewDecision,reviewRequests,statusCheckRollup,reviews,headRefName,headRefOid,baseRefName,additions,deletions,changedFiles,createdAt,updatedAt,url"
   "The `gh pr view --json' fields the view shows.")
 
 (defcustom decknix-pr-review-view-bot-ship-command "/ship"
@@ -121,11 +121,33 @@ Prevents `*Review Board*' from misclassifying a just-submitted review as
     ((or "COMMENT" "COMMENTED") '(:inherit font-lock-function-name-face :weight bold))
     (_ '(:inherit warning :weight bold))))
 
-(defun decknix-pr-review-view-render-summary (pr)
+(defun decknix-pr-review-view--extract-reviewers (pr &optional hub-item)
+  "Return a deduplicated list of requested reviewer strings from PR or HUB-ITEM."
+  (let* ((raw (alist-get 'reviewRequests pr))
+         (reqs (if (vectorp raw) (append raw nil) raw))
+         (from-pr
+          (delq nil
+                (mapcar (lambda (r)
+                          (or (when-let* ((login (alist-get 'login r)))
+                                (concat "@" login))
+                              (when-let* ((slug (or (alist-get 'slug r) (alist-get 'name r))))
+                                (concat "@" slug))))
+                        reqs)))
+         (raw-hub (and (null from-pr) hub-item (alist-get 'requested_reviewers hub-item)))
+         (from-hub
+          (mapcar (lambda (r)
+                    (if (string-prefix-p "team:" r)
+                        (concat "@" (substring r 5))
+                      (concat "@" r)))
+                  (if (vectorp raw-hub) (append raw-hub nil) raw-hub))))
+    (delete-dups (seq-filter #'stringp (or from-pr from-hub)))))
+
+(defun decknix-pr-review-view-render-summary (pr &optional hub-item)
   "Return the title block for PR (`gh pr view' JSON as an alist).  Pure."
   (let* ((state (or (alist-get 'state pr) "OPEN"))
          (draft (eq (alist-get 'isDraft pr) t))
          (decision (or (alist-get 'reviewDecision pr) "-"))
+         (reviewers (decknix-pr-review-view--extract-reviewers pr hub-item))
          (state-face (cond (draft 'shadow)
                            ((equal state "OPEN") 'success)
                            ((equal state "MERGED") 'font-lock-keyword-face)
@@ -144,7 +166,13 @@ Prevents `*Review Board*' from misclassifying a just-submitted review as
              (or (alist-get 'deletions pr) 0)
              (or (alist-get 'changedFiles pr) 0)
              (if draft "  (draft)" "")
-             (or (alist-get 'updatedAt pr) "?")))))
+             (or (alist-get 'updatedAt pr) "?"))
+     (if reviewers
+         (concat "  "
+                 (propertize "reviewers  " 'face 'font-lock-comment-face)
+                 (propertize (string-join reviewers " · ") 'face 'font-lock-constant-face)
+                 "\n")
+       ""))))
 
 (defun decknix-pr-review-view--chromium-executable ()
   "Locate a local Chromium/Chrome binary for Puppeteer (`mmdc')."
@@ -1444,11 +1472,132 @@ stay open until replies arrive)."
             (forward-line 1))
           (cons file cur-line))))))
 
+(defun decknix-pr-review-diff--comment-box (threads draft-items)
+  "Format inline THREADS and DRAFT-ITEMS for display under a diff line."
+  (let ((lines nil))
+    (dolist (th threads)
+      (let* ((resolved (plist-get th :resolved))
+             (comments (plist-get th :comments))
+             (first-c (car comments))
+             (author (or (plist-get first-c :author) "?"))
+             (body (string-trim (or (plist-get first-c :body) "")))
+             (first-line (car (split-string body "\n")))
+             (extra (1- (length comments))))
+        (push (propertize
+               (format "            │ 💬 @%s%s: %s%s\n"
+                       author
+                       (if resolved " [resolved]" "")
+                       (truncate-string-to-width first-line 90 nil nil "…")
+                       (if (> extra 0) (format " (+%d)" extra) ""))
+               'face (if resolved 'font-lock-comment-face '(:inherit font-lock-doc-face)))
+              lines)))
+    (dolist (pair draft-items)
+      (let* ((idx (car pair))
+             (entry (cdr pair))
+             (body (string-trim (or (alist-get 'body entry) ""))))
+        (push (propertize
+               (format "            │ ✎ DRAFT [#%d]: %s   [e edit · d del]\n"
+                       (1+ idx)
+                       (truncate-string-to-width (replace-regexp-in-string "\n+" " " body) 86 nil nil "…"))
+               'face '(:inherit warning :weight bold))
+              lines)))
+    (when lines
+      (apply #'concat (nreverse lines)))))
+
+(defun decknix-pr-review-diff-decorate (&optional threads plan)
+  "Overlay left-column old/new line numbers and inline comments onto the current `*PR Diff*' buffer.
+Preserves `diff-mode' text verbatim so hunk/file navigation continues working."
+  (let* ((vbuf decknix-pr-review-diff--view-buffer)
+         (vdata (and (buffer-live-p vbuf)
+                     (buffer-local-value 'decknix-pr-review-view--data vbuf)))
+         (threads (or threads (plist-get vdata :threads)))
+         (plan (or plan (plist-get vdata :plan)))
+         (inline (alist-get 'inline_comments plan))
+         (th-by-loc (make-hash-table :test 'equal))
+         (draft-by-loc (make-hash-table :test 'equal))
+         (idx 0))
+    (dolist (th threads)
+      (let ((p (plist-get th :path))
+            (l (plist-get th :line)))
+        (when (and (stringp p) (integerp l))
+          (let ((k (cons p l)))
+            (puthash k (append (gethash k th-by-loc) (list th)) th-by-loc)))))
+    (dolist (c inline)
+      (let ((p (alist-get 'path c))
+            (l (alist-get 'line c)))
+        (when (and (stringp p) (integerp l))
+          (let ((k (cons p l)))
+            (puthash k (append (gethash k draft-by-loc) (list (cons idx c))) draft-by-loc))))
+      (setq idx (1+ idx)))
+    (remove-overlays (point-min) (point-max) 'decknix-pr-diff-overlay t)
+    (save-excursion
+      (goto-char (point-min))
+      (let ((cur-file nil)
+            (old-ln nil)
+            (new-ln nil))
+        (while (not (eobp))
+          (let* ((bol (line-beginning-position))
+                 (eol (line-end-position))
+                 (line (buffer-substring-no-properties bol eol)))
+            (cond
+             ((string-match "^[+][+][+] \\(?:b/\\)?\\(.+\\)$" line)
+              (setq cur-file (string-trim (match-string 1 line))
+                    old-ln nil
+                    new-ln nil))
+             ((string-match "^--- " line)
+              (setq old-ln nil new-ln nil))
+             ((string-match "^@@ -\\([0-9]+\\)\\(?:,[0-9]+\\)? [+]\\([0-9]+\\)\\(?:,[0-9]+\\)? @@" line)
+              (setq old-ln (string-to-number (match-string 1 line))
+                    new-ln (string-to-number (match-string 2 line))))
+             ((and cur-file old-ln new-ln)
+              (let ((ch (and (> (length line) 0) (aref line 0))))
+                (cond
+                 ((eq ch ?-)
+                  (let ((ov (make-overlay bol bol)))
+                    (overlay-put ov 'decknix-pr-diff-overlay t)
+                    (overlay-put ov 'before-string
+                                 (propertize (format "%4d    · │ " old-ln)
+                                             'face 'font-lock-comment-face)))
+                  (setq old-ln (1+ old-ln)))
+                 ((memq ch '(?+ ?\s))
+                  (let* ((gutter (if (eq ch ?+)
+                                     (format "   · %4d │ " new-ln)
+                                   (format "%4d %4d │ " old-ln new-ln)))
+                         (ov (make-overlay bol bol))
+                         (loc (cons cur-file new-ln))
+                         (box (decknix-pr-review-diff--comment-box
+                               (gethash loc th-by-loc)
+                               (gethash loc draft-by-loc))))
+                    (overlay-put ov 'decknix-pr-diff-overlay t)
+                    (overlay-put ov 'before-string
+                                 (propertize gutter 'face 'font-lock-comment-face))
+                    (when box
+                      (let ((aov (make-overlay eol (min (1+ eol) (point-max)))))
+                        (overlay-put aov 'decknix-pr-diff-overlay t)
+                        (overlay-put aov 'after-string box))))
+                  (when (eq ch ?\s) (setq old-ln (1+ old-ln)))
+                  (setq new-ln (1+ new-ln)))
+                 ((eq ch ?\\)
+                  (let ((ov (make-overlay bol bol)))
+                    (overlay-put ov 'decknix-pr-diff-overlay t)
+                    (overlay-put ov 'before-string
+                                 (propertize "   ·    · │ " 'face 'font-lock-comment-face))))
+                 (t
+                  (setq old-ln nil new-ln nil)))))))
+          (forward-line 1))))))
+
+(defun decknix-pr-review-diff-refresh ()
+  "Re-render line numbers and inline comment overlays in `*PR Diff*'."
+  (interactive)
+  (decknix-pr-review-diff-decorate)
+  (message "Refreshed diff line numbers and inline comments"))
+
 (defun decknix-pr-review-diff-add-comment-at-point (&optional body)
   "Add an inline review comment at the file and line under point in `*PR Diff*'."
   (interactive)
   (let* ((loc (decknix-pr-review-diff-location-at-point))
-         (vbuf decknix-pr-review-diff--view-buffer))
+         (vbuf decknix-pr-review-diff--view-buffer)
+         (dbuf (current-buffer)))
     (unless loc
       (user-error "Move point inside a diff hunk first"))
     (unless (and vbuf (buffer-live-p vbuf))
@@ -1457,7 +1606,75 @@ stay open until replies arrive)."
                        (read-string (format "Inline comment (%s:%d): " (car loc) (cdr loc))
                                     "nit: "))))
       (with-current-buffer vbuf
-        (decknix-pr-review-view-add-inline-comment (car loc) (cdr loc) comment)))))
+        (decknix-pr-review-view-add-inline-comment (car loc) (cdr loc) comment))
+      (when (buffer-live-p dbuf)
+        (with-current-buffer dbuf
+          (decknix-pr-review-diff-decorate))))))
+
+(defun decknix-pr-review-diff-edit-comment-at-point (&optional new-body)
+  "Edit the staged draft inline comment at point's file:line in `*PR Diff*'."
+  (interactive)
+  (let* ((loc (decknix-pr-review-diff-location-at-point))
+         (vbuf decknix-pr-review-diff--view-buffer)
+         (dbuf (current-buffer)))
+    (unless loc
+      (user-error "Move point inside a diff hunk first"))
+    (unless (and vbuf (buffer-live-p vbuf))
+      (user-error "Associated *PR Review* buffer is no longer live"))
+    (let* ((plan (with-current-buffer vbuf
+                   (copy-sequence (decknix-pr-review-view--ensure-plan))))
+           (inline (copy-sequence (alist-get 'inline_comments plan)))
+           (idx (cl-position-if
+                 (lambda (c)
+                   (and (equal (alist-get 'path c) (car loc))
+                        (eql (alist-get 'line c) (cdr loc))))
+                 inline)))
+      (if (null idx)
+          (decknix-pr-review-diff-add-comment-at-point new-body)
+        (let* ((entry (copy-sequence (nth idx inline)))
+               (old (or (alist-get 'body entry) ""))
+               (updated (or new-body
+                            (read-string (format "Edit inline comment (%s:%d): " (car loc) (cdr loc))
+                                         old))))
+          (setf (alist-get 'body entry) (string-trim updated))
+          (setf (nth idx inline) entry)
+          (setf (alist-get 'inline_comments plan) inline)
+          (with-current-buffer vbuf
+            (decknix-pr-review-view--save-and-paint plan))
+          (when (buffer-live-p dbuf)
+            (with-current-buffer dbuf
+              (decknix-pr-review-diff-decorate)))
+          (message "Updated inline comment on %s:%d" (car loc) (cdr loc)))))))
+
+(defun decknix-pr-review-diff-delete-comment-at-point ()
+  "Delete the staged draft inline comment at point's file:line in `*PR Diff*'."
+  (interactive)
+  (let* ((loc (decknix-pr-review-diff-location-at-point))
+         (vbuf decknix-pr-review-diff--view-buffer)
+         (dbuf (current-buffer)))
+    (unless loc
+      (user-error "Move point inside a diff hunk first"))
+    (unless (and vbuf (buffer-live-p vbuf))
+      (user-error "Associated *PR Review* buffer is no longer live"))
+    (let* ((plan (with-current-buffer vbuf
+                   (copy-sequence (decknix-pr-review-view--ensure-plan))))
+           (inline (alist-get 'inline_comments plan))
+           (idx (cl-position-if
+                 (lambda (c)
+                   (and (equal (alist-get 'path c) (car loc))
+                        (eql (alist-get 'line c) (cdr loc))))
+                 inline)))
+      (unless (numberp idx)
+        (user-error "No staged draft comment on %s:%d" (car loc) (cdr loc)))
+      (let ((kept (append (seq-take inline idx) (seq-drop inline (1+ idx)))))
+        (setf (alist-get 'inline_comments plan) kept)
+        (setq plan (decknix-pr-review-view--sync-approve-body plan))
+        (with-current-buffer vbuf
+          (decknix-pr-review-view--save-and-paint plan))
+        (when (buffer-live-p dbuf)
+          (with-current-buffer dbuf
+            (decknix-pr-review-diff-decorate)))
+        (message "Dropped inline comment on %s:%d" (car loc) (cdr loc))))))
 
 (defun decknix-pr-review-diff-visit-source ()
   "Jump from point in `*PR Diff*' to the corresponding file and line in the review worktree."
@@ -1508,6 +1725,9 @@ stay open until replies arrive)."
     (define-key map (kbd "<backtab>") #'diff-hunk-prev)
     (define-key map (kbd "c") #'decknix-pr-review-diff-add-comment-at-point)
     (define-key map (kbd "a") #'decknix-pr-review-diff-add-comment-at-point)
+    (define-key map (kbd "e") #'decknix-pr-review-diff-edit-comment-at-point)
+    (define-key map (kbd "d") #'decknix-pr-review-diff-delete-comment-at-point)
+    (define-key map (kbd "g") #'decknix-pr-review-diff-refresh)
     (define-key map (kbd "v") #'decknix-pr-review-diff-cycle-verdict)
     (define-key map (kbd "RET") #'decknix-pr-review-diff-visit-source)
     (define-key map (kbd "C-c C-c") #'decknix-pr-review-diff-submit)
@@ -1534,7 +1754,7 @@ stay open until replies arrive)."
       (setq buffer-read-only t
             decknix-pr-review-diff--view-buffer vbuf
             header-line-format
-            " PR Diff   n/p hunk · N/P file · c/a comment at point · RET open file · v verdict · C-c C-c submit · q quit")
+            " PR Diff   n/p hunk · N/P file · c/a add · e edit · d del comment · g refresh · RET source · v verdict · C-c C-c submit · q quit")
       (decknix-pr-review-diff-minor-mode 1))
     (pop-to-buffer dbuf)
     (funcall decknix-pr-review-view-gh-function
@@ -1546,6 +1766,7 @@ stay open until replies arrive)."
                    (let ((inhibit-read-only t))
                      (erase-buffer)
                      (insert (if ok text (format "Failed to fetch diff:\n%s" text)))
+                     (when ok (decknix-pr-review-diff-decorate))
                      (goto-char (point-min)))))))))
 
 (defun decknix-pr-review-view-rereview (&optional dispatch-agent)

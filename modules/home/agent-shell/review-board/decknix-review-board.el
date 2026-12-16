@@ -670,6 +670,31 @@ Computed when hovered, not when painted, so a repaint costs nothing for it."
 (defvar-local decknix-review-board--rendered-width nil
   "Window width the board was last laid out for.")
 
+(defun decknix-review-board--requested-reviewers-label (item &optional viewer)
+  "Return a compact dimmed badge listing other requested reviewers on ITEM, or empty string."
+  (let* ((raw (alist-get 'requested_reviewers item))
+         (lst (if (vectorp raw) (append raw nil) raw))
+         (others (seq-filter
+                  (lambda (r)
+                    (and (stringp r)
+                         (not (string-empty-p r))
+                         (not (and viewer (string-equal-ignore-case r viewer)))
+                         (not (string-match-p "copilot\\|\\[bot\\]" (downcase r)))))
+                  lst)))
+    (if (null others)
+        ""
+      (let* ((fmt (lambda (r)
+                    (if (string-prefix-p "team:" r)
+                        (concat "@" (substring r 5))
+                      (concat "@" r))))
+             (shown (mapcar fmt (seq-take others 2)))
+             (more (- (length others) (length shown))))
+        (propertize
+         (format "  req: %s%s"
+                 (string-join shown ", ")
+                 (if (> more 0) (format " +%d" more) ""))
+         'face 'font-lock-comment-face)))))
+
 (defun decknix-review-board--insert-row (row &optional title-width)
   "Insert one propertised ROW, its title TITLE-WIDTH columns wide."
   (let* ((title-width (or title-width
@@ -722,7 +747,10 @@ Computed when hovered, not when painted, so a repaint costs nothing for it."
                        'face (decknix-review-board--severity-face (cdr mine)))
            " "
            (funcall cell threads 6) " "
-           (decknix-review-board--phase-text row has-session)))
+           (decknix-review-board--phase-text row has-session)
+           (decknix-review-board--requested-reviewers-label
+            item (and (boundp 'decknix--hub-reviews)
+                      (alist-get 'viewer decknix--hub-reviews)))))
          (row-face (decknix-review-board--row-face attention status)))
     (when row-face
       (add-face-text-property 0 (length line) row-face t line))
