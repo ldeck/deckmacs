@@ -1443,5 +1443,34 @@ and collapses claims that contain only already-shipped merged PRs."
     (should (= 1 (length wts)))
     (should (equal "US-518-chilhomes-hold" (plist-get (car wts) :branch)))))
 
+(ert-deftest decknix-layout-render--building-hourglass-and-unstarted-required-warning ()
+  "Shows `⏳' on PRs/worktrees actively building in GitHub Actions or TeamCity,
+and `⚠' when a required build gate is pending with nothing running (upside#22812)."
+  (let* ((decknix--hub-teamcity-builds
+          '((builds . (((branch . "US-518-tc-running") (state . "running"))
+                       ((branch . "US-518-tc-queued")  (state . "queued"))
+                       ((branch . "US-518-done")       (state . "finished"))))))
+         (gh-running '((state . "OPEN") (branch . "feat-gh")
+                       (ci . ((status . "running") (building . t)))))
+         (tc-running '((state . "OPEN") (branch . "US-518-tc-running")
+                       (ci . ((status . "pass")))))
+         (unstarted  '((state . "OPEN") (branch . "US-518-done")
+                       (ci . ((status . "running")
+                              (required_not_started . t)
+                              (checks . (((name . "Required Builds Pass") (conclusion . "PENDING"))
+                                         ((name . "Build Complete (GitHub Actions)") (conclusion . "PENDING")))))))))
+    (should (string-match-p "⏳" (substring-no-properties
+                                  (decknix--layout-compact-pr-glyph gh-running nil))))
+    (should (string-match-p "⏳" (substring-no-properties
+                                  (decknix--layout-compact-pr-glyph tc-running nil))))
+    (let ((g (substring-no-properties (decknix--layout-compact-pr-glyph unstarted nil))))
+      (should (string-match-p "⚠" g))
+      (should-not (string-match-p "⏳" g)))
+    (should (string-match-p "Build Complete (GitHub Actions)"
+                            (decknix--layout-pr-unstarted-builds-note unstarted)))
+    (should (decknix--layout-branch-building-p "US-518-tc-running"))
+    (should (decknix--layout-branch-building-p "US-518-tc-queued"))
+    (should-not (decknix--layout-branch-building-p "US-518-done"))))
+
 (provide 'decknix-sidebar-layout-render-test)
 ;;; decknix-sidebar-layout-render-test.el ends here

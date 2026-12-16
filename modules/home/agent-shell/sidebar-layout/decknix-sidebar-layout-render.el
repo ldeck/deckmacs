@@ -2148,27 +2148,128 @@ reviews and settled bot summaries."
             human-said
           (and needs-reply (not bot-only))))))
 
+(defvar decknix--hub-teamcity-builds nil)
+
+(defun decknix--layout-tc-branch-building-p (branch)
+  "Return non-nil when BRANCH has a TeamCity build queued or running in hub data."
+  (when (and (stringp branch) (not (string-empty-p branch))
+             (boundp 'decknix--hub-teamcity-builds)
+             decknix--hub-teamcity-builds)
+    (let ((builds (alist-get 'builds decknix--hub-teamcity-builds)))
+      (seq-some (lambda (b)
+                  (and (string= (or (alist-get 'branch b) "") branch)
+                       (member (alist-get 'state b) '("running" "queued"))))
+                builds))))
+
+(defun decknix--layout-ci-required-not-started-p (ci)
+  "Return non-nil when CI has a pending required build gate with zero active runs."
+  (when ci
+    (or (eq (alist-get 'required_not_started ci) t)
+        (let* ((checks (alist-get 'checks ci))
+               (has-active (or (eq (alist-get 'building ci) t)
+                               (seq-some (lambda (c)
+                                           (member (alist-get 'status c)
+                                                   '("IN_PROGRESS" "QUEUED" "WAITING")))
+                                         checks)))
+               (has-req-pending
+                (seq-some (lambda (c)
+                            (let ((n (downcase (or (alist-get 'name c) "")))
+                                  (conc (alist-get 'conclusion c)))
+                              (and (equal conc "PENDING")
+                                   (or (string-match-p "required builds pass" n)
+                                       (string-match-p "build complete (github actions)" n)
+                                       (string-match-p "build complete (build)" n)))))
+                          checks)))
+          (and (not has-active) has-req-pending)))))
+
+(defun decknix--layout-pr-build-state (raw &optional merged)
+  "Classify RAW PR's live build state: `building', `required-not-started', or nil.
+Combines GitHub Actions checks (`ci.building' / `ci.status') with TeamCity
+branch builds (`teamcity-builds.json'), and detects pending required build
+gates with nothing running (e.g. an undispatched monolith build)."
+  (unless merged
+    (let* ((ci (alist-get 'ci raw))
+           (branch (alist-get 'branch raw))
+           (tc-building (decknix--layout-tc-branch-building-p branch))
+           (gh-building (or (eq (alist-get 'building ci) t)
+                            (seq-some (lambda (c)
+                                        (member (alist-get 'status c)
+                                                '("IN_PROGRESS" "QUEUED" "WAITING")))
+                                      (alist-get 'checks ci))))
+           (req-unstarted (and (not tc-building)
+                               (not gh-building)
+                               (decknix--layout-ci-required-not-started-p ci)))
+           (fallback-running (and (not req-unstarted)
+                                  (member (alist-get 'status ci) '("running" "pending")))))
+      (cond
+       ((or tc-building gh-building fallback-running) 'building)
+       (req-unstarted 'required-not-started)
+       (t nil)))))
+
+(defun decknix--layout-branch-building-p (branch)
+  "Return non-nil when BRANCH is currently building in TeamCity or GitHub CI."
+  (when (and (stringp branch) (not (string-empty-p branch)))
+    (or (decknix--layout-tc-branch-building-p branch)
+        (and (boundp 'decknix--hub-wip) decknix--hub-wip
+             (seq-some
+              (lambda (repo)
+                (seq-some
+                 (lambda (pr)
+                   (and (string= (or (alist-get 'branch pr) "") branch)
+                        (equal (alist-get 'state pr) "OPEN")
+                        (eq (decknix--layout-pr-build-state pr nil) 'building)))
+                 (alist-get 'prs repo)))
+              (alist-get 'repos decknix--hub-wip))))))
+
+(defun decknix--layout-pr-unstarted-builds-note (raw)
+  "Return a tooltip line naming unstarted required builds on RAW, or nil."
+  (when (eq (decknix--layout-pr-build-state raw nil) 'required-not-started)
+    (let ((names (delq nil
+                       (mapcar (lambda (c)
+                                 (let ((n (or (alist-get 'name c) ""))
+                                       (conc (alist-get 'conclusion c)))
+                                   (when (and (equal conc "PENDING")
+                                              (string-match-p
+                                               "required builds pass\\|build complete"
+                                               (downcase n)))
+                                     n)))
+                               (alist-get 'checks (alist-get 'ci raw))))))
+      (format "⚠ Required build not started%s"
+              (if names (concat ": " (string-join names ", ")) "")))))
+
 (defun decknix--layout-compact-pr-glyph (raw merged)
   "Return compact status glyph for RAW PR (MERGED non-nil when merged).
 Shows green `✓' when approved with power, yellow `✓' when approved without
-satisfying CODEOWNERS (`REVIEW_REQUIRED'), and appends `↩' when an open
-approved PR also carries unresolved review threads (such as a `nit')."
+satisfying CODEOWNERS (`REVIEW_REQUIRED'), `⏳' when a TeamCity or GitHub
+Actions build is queued/running, `⚠' when a required build gate is pending
+with no build running, and appends `↩' when an open approved PR also carries
+unresolved review threads (such as a `nit')."
   (let* ((pri (decknix--hub-primary-status-icon raw 'wip))
          (approved-icon (decknix--hub-approved-icon raw))
          (unres (or (alist-get 'unresolved_total raw)
                     (decknix--hub-pr-unresolved raw)
                     0))
+         (bstate (decknix--layout-pr-build-state raw merged))
          (mod (cond ((not (string-empty-p (decknix--hub-conflict-icon raw)))
                      (decknix--hub-conflict-icon raw))
                     ((not (string-empty-p (decknix--hub-changes-icon raw)))
                      (decknix--hub-changes-icon raw))
                     ((not (string-empty-p approved-icon))
-                     (if (and (not merged) (> unres 0))
-                         (concat approved-icon (decknix--hub-icon "↩" 'warning))
-                       approved-icon))
+                     (cond
+                      ((and (not merged) (> unres 0))
+                       (concat approved-icon (decknix--hub-icon "↩" 'warning)))
+                      ((eq bstate 'building)
+                       (concat approved-icon (decknix--hub-icon "⏳" 'warning)))
+                      ((eq bstate 'required-not-started)
+                       (concat approved-icon (decknix--hub-icon "⚠" 'warning)))
+                      (t approved-icon)))
                     ((and (not merged)
                           (decknix--layout-compact-pr-needs-reply-p raw))
                      (decknix--hub-icon "↩" 'warning))
+                    ((eq bstate 'building)
+                     (decknix--hub-icon "⏳" 'warning))
+                    ((eq bstate 'required-not-started)
+                     (decknix--hub-icon "⚠" 'warning))
                     (t " "))))
     (concat pri mod)))
 
@@ -2250,7 +2351,11 @@ window, since the glyphs are the part worth keeping when space runs out."
                                                         ship (float-time))))
                                              (if note (format " (%s)" note) ""))
                                            "\n" (alist-get 'title raw "")))
-      (propertize row 'help-echo (or (alist-get 'title raw) raw-title)))))
+      (let ((unstarted (decknix--layout-pr-unstarted-builds-note raw)))
+        (propertize row 'help-echo
+                    (if unstarted
+                        (concat unstarted "\n" (or (alist-get 'title raw) raw-title))
+                      (or (alist-get 'title raw) raw-title)))))))
 
 (defun decknix--layout-render-claim (line-num width claim session
                                              &optional provenance)
@@ -2297,7 +2402,10 @@ PROVENANCE marks whether this association is evidence or a guess."
               (let* ((uprs (seq-remove (lambda (pr) (eq (plist-get pr :visibility) 'shipped))
                                        prs))
                      (dwts (seq-filter (lambda (wt)
-                                         (not (string-empty-p (decknix--layout-wt-markers wt))))
+                                         (or (not (plist-get wt :merged))
+                                             (not (string-empty-p (decknix--layout-wt-markers wt)))
+                                             (decknix--layout-branch-building-p
+                                              (or (alist-get 'branch wt) (plist-get wt :branch)))))
                                        wts))
                      (c (copy-sequence claim)))
                 (when uprs
@@ -2428,11 +2536,14 @@ PROVENANCE marks whether this association is evidence or a guess."
                                         (or (plist-get claim :repo) "") ":"
                                         (format "%S" (plist-get entry :fold)))))))))))
     (dolist (wt shown-wts)
-      (let ((lbadge (plist-get wt :lane-badge))
-            (lsess (or (plist-get wt :lane-session) session)))
+      (let* ((lbadge (plist-get wt :lane-badge))
+             (lsess (or (plist-get wt :lane-session) session))
+             (wt-branch (or (alist-get 'branch wt) (plist-get wt :branch)))
+             (building (decknix--layout-branch-building-p wt-branch)))
         (insert (propertize
                  (concat (format "    %s %-3s " (decknix--layout-wt-glyph wt)
                                  (decknix--layout-wt-markers wt))
+                         (if building (concat (decknix--hub-icon "⏳" 'warning) " ") "")
                          (if lbadge (concat lbadge " ") "")
                          (propertize (decknix--layout-wt-label wt #'decknix--layout-review-title)
                                      'face 'shadow))
@@ -2440,7 +2551,8 @@ PROVENANCE marks whether this association is evidence or a guess."
                  'decknix-layout-session lsess
                  'decknix-hub-type 'wip-placeholder
                  'decknix-hub-repo (or (plist-get claim :raw-repo) (plist-get claim :repo))
-                 'decknix-hub-branch (or (alist-get 'branch wt) (plist-get wt :branch))
+                 'decknix-hub-branch wt-branch
+                 'help-echo (when building (format "Building on branch %s" wt-branch))
                  'agent-shell-workspace-buffer
                  (and lsess (decknix--layout-session-buffer lsess)))
                 "\n")
