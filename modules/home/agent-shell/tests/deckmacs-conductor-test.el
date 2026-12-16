@@ -184,5 +184,27 @@
       (should-not (deckmacs-guide-decisions 2))
       (should-not (deckmacs-guide-pr-review '((title . "T")) nil nil)))))
 
+(ert-deftest deckmacs-conductor--recent-qa-renders-and-topic-context-bound ()
+  "Queue renders recent answered Q&A at inbox zero and `T' opens topic context."
+  (let* ((deckmacs-conductor--active-channel "us-squad")
+         (deckmacs-conductor--filter "")
+         (data `((open_decisions . 0)
+                 (channels . (((name . "us-squad") (pinned . t) (open_decisions . 0))))
+                 (decisions . nil)
+                 (recent_answers . (((card_id . "pkt_1")
+                                     (mission_id . "US-457")
+                                     (channel . "us-squad")
+                                     (title . "Start offline dry run?")
+                                     (choice . "1")
+                                     (answered_at . 1000))))))
+         (buf (deckmacs-conductor-render-queue data 1060)))
+    (with-current-buffer buf
+      (let ((txt (buffer-string)))
+        (should (string-match-p "RECENT Q&A" txt))
+        (should (string-match-p "Start offline dry run?" txt))
+        (should (string-match-p "\\[1\\]" txt))))
+    (should (eq (lookup-key deckmacs-conductor-queue-mode-map (kbd "T"))
+                #'deckmacs-conductor-topic-context))))
+
 (provide 'deckmacs-conductor-test)
 ;;; deckmacs-conductor-test.el ends here

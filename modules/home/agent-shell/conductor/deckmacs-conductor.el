@@ -200,6 +200,32 @@
               (add-text-properties beg (point)
                                    (list 'deckmacs-conductor-card-id cid
                                          'deckmacs-decision-card c)))))
+        ;; Recent answered Q&A trail on this channel (or all) so inbox zero stays informative.
+        (let* ((all-ans (let ((raw (alist-get 'recent_answers data)))
+                          (if (vectorp raw) (append raw nil) raw)))
+               (ch-filter deckmacs-conductor--active-channel)
+               (ans (seq-take
+                     (seq-filter (lambda (a)
+                                   (or (null ch-filter)
+                                       (equal (alist-get 'channel a) ch-filter)))
+                                 all-ans)
+                     6)))
+          (when ans
+            (insert "\n"
+                    (propertize "RECENT Q&A" 'face '(:inherit font-lock-comment-face :weight bold))
+                    "\n"
+                    (propertize "────────────────────────────────────────" 'face 'font-lock-comment-face)
+                    "\n")
+            (dolist (a ans)
+              (let ((choice (or (alist-get 'choice a) "ok"))
+                    (title (or (alist-get 'title a) "(decision)"))
+                    (ch (or (alist-get 'channel a) ""))
+                    (age (deckmacs-conductor--format-age (alist-get 'answered_at a) now)))
+                (insert (propertize "  ✓ " 'face 'success)
+                        (propertize (format "[%s] " choice) 'face 'font-lock-constant-face)
+                        (propertize (truncate-string-to-width title 28 nil nil "…")
+                                    'face 'font-lock-comment-face)
+                        (propertize (format " %s #%s\n" age ch) 'face 'shadow))))))
         (goto-char (or target-pos (point-min)))))
     buf))
 
@@ -266,7 +292,7 @@
                                 (if rec (propertize "  [recommended]" 'face 'success) "")
                                 (if destr (propertize "  [confirm]" 'face 'error) "")))))
             (insert "\n"
-                    (propertize "Keys: 1-9 decide · a reply · e edit · c compose · d/z defer · ! pin · M map · m DAG · l log · A attach · H guide · q quit\n\n"
+                    (propertize "Keys: 1-9 decide · a reply · e edit · c compose · T topic-ctx · d/z defer · ! pin · M map · m DAG · l log · A attach · H guide · q quit\n\n"
                                 'face 'font-lock-comment-face))
             (when-let* ((g (deckmacs-guide-conductor-detail card)))
               (insert g))
@@ -593,6 +619,43 @@
         (goto-char (point-max)))
       buf)))
 
+(defun deckmacs-conductor-topic-context (&optional add-note)
+  "Inspect the active channel's Shared Topic Context (`decknix conductor context').
+With prefix argument ADD-NOTE (`C-u T'), prompt to append a durable note line
+to the topic's shared context first."
+  (interactive "P")
+  (let* ((ch (or deckmacs-conductor--active-channel "decisions"))
+         (note (when add-note
+                 (string-trim (read-string (format "Add durable note to #%s: " ch)))))
+         (args (if (and note (not (string-empty-p note)))
+                   (list "conductor" "context" ch "--add-note" note)
+                 (list "conductor" "context" ch)))
+         (buf (get-buffer-create (format "*Conductor Context: #%s*" ch))))
+    (with-current-buffer buf
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (propertize (format "Loading Shared Topic Context for #%s...\n" ch)
+                            'face 'font-lock-comment-face))
+        (special-mode)))
+    (pop-to-buffer buf)
+    (make-process
+     :name (format "decknix-topic-ctx-%s" ch)
+     :buffer nil
+     :command (cons deckmacs-decisions-cli args)
+     :noquery t
+     :filter (lambda (_proc chunk)
+               (when (buffer-live-p buf)
+                 (with-current-buffer buf
+                   (let ((inhibit-read-only t))
+                     (when (string-prefix-p "Loading Shared Topic Context" (buffer-string))
+                       (erase-buffer))
+                     (goto-char (point-max))
+                     (insert chunk)))))
+     :sentinel (lambda (_proc _ev)
+                 (when (buffer-live-p buf)
+                   (with-current-buffer buf
+                     (goto-char (point-min))))))))
+
 (defun deckmacs-conductor-refresh ()
   "Refresh summary from `decknix bus export-summary' and re-render all 3 panes."
   (interactive)
@@ -627,6 +690,7 @@
   (define-key map (kbd "!") #'deckmacs-conductor-toggle-pin)
   (define-key map (kbd "M") #'deckmacs-conductor-overview)
   (define-key map (kbd "m") #'deckmacs-conductor-mission-dag)
+  (define-key map (kbd "T") #'deckmacs-conductor-topic-context)
   (define-key map (kbd "v") #'deckmacs-conductor-open-pr-review)
   (define-key map (kbd "J") #'deckmacs-conductor-jump-session)
   (define-key map (kbd "H") #'deckmacs-guide-toggle)
