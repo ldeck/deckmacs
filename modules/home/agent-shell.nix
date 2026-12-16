@@ -2465,12 +2465,18 @@ let
     ];
   };
 
-  # Agent Conductor Slices 2-3: Sidebar `Decisions' badge, `*Decisions*'
-  # immediate-dispatch inbox, and 3-pane `*Conductor*' workbench (`C-c A d').
+  # Agent Conductor Slices 2-5 & Training Wheels:
+  # Multi-file package shipping deckmacs-decisions + deckmacs-guide +
+  # deckmacs-conductor-overview + deckmacs-conductor via `extraSiteFiles'.
   deckmacs-decisions-el = mkEmacsTestedPackage {
     pname = "deckmacs-decisions";
     src = ./agent-shell/conductor;
     packageRequires = [ ];
+    extraSiteFiles = [
+      "deckmacs-guide.el"
+      "deckmacs-conductor-overview.el"
+      "deckmacs-conductor.el"
+    ];
     testFiles = [
       "deckmacs-decisions-test.el"
       "deckmacs-conductor-test.el"
@@ -4692,10 +4698,10 @@ in
         (require 'deckmacs-token-usage nil t)
         (require 'deckmacs-sidebar-pipeline nil t)
         (require 'deckmacs-flake-inputs nil t)
-        (require 'deckmacs-guide nil t)
-        (require 'deckmacs-decisions nil t)
-        (require 'deckmacs-conductor nil t)
-        (require 'deckmacs-conductor-overview nil t)
+        (require 'deckmacs-guide)
+        (require 'deckmacs-decisions)
+        (require 'deckmacs-conductor-overview)
+        (require 'deckmacs-conductor)
         ;; The URLs a session is handling: `C-c s O' / `U' / `<' / `>' in
         ;; every agent-shell buffer (bound with the rest of the local
         ;; `C-c s' map below), and `decknix-review-session-mode' switched on
