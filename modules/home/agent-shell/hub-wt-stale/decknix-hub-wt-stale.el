@@ -33,7 +33,7 @@ and no uncommitted changes."
   :type 'boolean
   :group 'decknix)
 
-(defcustom decknix-hub-wt-audit-ttl 300
+(defcustom decknix-hub-wt-audit-ttl 60
   "Seconds before the cached worktree audit is refreshed."
   :type 'integer
   :group 'decknix)

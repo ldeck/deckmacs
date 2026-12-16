@@ -1634,7 +1634,8 @@ When ACTIONABLE-ONLY is non-nil, drop already-shipped PRs and clean worktrees."
                               (plist-get claim :pr-items)))
                    (raw-wts (if actionable-only
                                 (seq-filter (lambda (wt)
-                                              (not (string-empty-p (decknix--layout-wt-markers wt))))
+                                              (or (not (plist-get wt :merged))
+                                                  (not (string-empty-p (decknix--layout-wt-markers wt)))))
                                             (plist-get claim :wt-items))
                               (plist-get claim :wt-items)))
                    (pr-items (mapcar (lambda (pr)

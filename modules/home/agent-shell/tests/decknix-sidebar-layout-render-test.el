@@ -1424,5 +1424,24 @@ and collapses claims that contain only already-shipped merged PRs."
     (should (decknix--layout-should-expand-claims-p idle-session failing-claim))
     (should-not (decknix--layout-should-expand-claims-p idle-session shipped-only-claim))))
 
+(ert-deftest decknix-layout-render--team-claims-keep-clean-unmerged-lane-worktree ()
+  "Compact team claims keep a lane's clean unmerged worktree visible before push."
+  (let* ((lane-sess (list "*Claude: lane-09/us/hx*" '("lane-09" "us" "hx") nil "working"))
+         (clean-unmerged-wt '(:branch "US-518-chilhomes-hold"
+                              :path "/tmp/upside-worktrees/US-518-chilhomes-hold"
+                              :dirty nil :active nil :merged nil :orphan nil))
+         (merged-clean-wt '(:branch "US-100-old"
+                            :path "/tmp/upside-worktrees/US-100-old"
+                            :dirty nil :active nil :merged t :orphan nil))
+         (lane-row (list :session lane-sess
+                         :repos (list (list :repo "example/upside"
+                                            :pr-items nil
+                                            :wt-items (list clean-unmerged-wt merged-clean-wt)))))
+         (merged (decknix--layout-merge-team-claims (list (cons lane-row 'observed)) t))
+         (upside (car merged))
+         (wts (plist-get upside :wt-items)))
+    (should (= 1 (length wts)))
+    (should (equal "US-518-chilhomes-hold" (plist-get (car wts) :branch)))))
+
 (provide 'decknix-sidebar-layout-render-test)
 ;;; decknix-sidebar-layout-render-test.el ends here
